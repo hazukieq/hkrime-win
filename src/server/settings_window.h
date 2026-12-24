@@ -6,9 +6,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "common/config.h"
@@ -30,7 +32,7 @@ struct SettingsCallbacks {
   std::function<void(const AppConfig&)> apply_config;
   std::function<void(const std::string& color_scheme, const std::string& color_mode)> apply_theme;
   std::function<void(const std::string&)> select_active_schema;
-  std::function<void()> trigger_deploy;
+  std::function<void(bool full)> trigger_deploy;
   std::function<std::wstring()> get_user_dir_w;
 };
 
@@ -45,6 +47,7 @@ class SettingsWindow {
 
   void Show(HINSTANCE hinst, SettingsCallbacks cb, int initial_page = -1);
   void RefreshFromConfig();
+  void PostRefresh();
   void Close();
   HWND hwnd() const { return hwnd_; }
 
@@ -61,8 +64,10 @@ class SettingsWindow {
   void DiscardRenderTarget();
   void LoadBrandIcon();
   void Paint();
-  void ReloadFromCallbacks();
-  void SyncSchemasFromCallbacks();
+  void ReloadFromCallbacks(bool reload_meta = true);
+  void SyncSchemasFromCallbacks(bool reload_meta = false);
+  void RefreshCachedResources();
+  void StartDeployAsync(bool full, const std::wstring& done_toast);
   void ApplyConfigChange();
   void ApplyThemeChange();
   void SetToast(const std::wstring& msg);
@@ -133,9 +138,20 @@ class SettingsWindow {
   float detail_scroll_ = 0.0f;
   float detail_max_scroll_ = 0.0f;
   float schema_scroll_ = 0.0f;
+  float schema_max_scroll_ = 0.0f;
   float theme_scroll_ = 0.0f;
   float theme_max_scroll_ = 0.0f;
   int resource_popup_ = 0;  // 0 none, 1 schemes, 2 models
+
+  // Cached resource/system state (never queried on every Paint frame).
+  bool cached_sys_dark_ = false;
+  bool cached_tsf_ok_ = false;
+  bool cached_schemas_ok_ = false;
+  bool cached_model_ok_[2] = {false, false};
+  uintmax_t cached_model_sz_[2] = {0, 0};
+  std::vector<std::filesystem::path> cached_model_paths_;
+  std::atomic<bool> deploy_busy_{false};
+  std::wstring deploy_done_toast_;
 
   std::atomic<bool> ob_busy_{false};
   std::atomic<bool> ob_cancel_{false};
@@ -147,6 +163,7 @@ class SettingsWindow {
 
   ID2D1Factory* d2d_factory_ = nullptr;
   ID2D1HwndRenderTarget* rt_ = nullptr;
+  ID2D1SolidColorBrush* solid_brush_ = nullptr;
   ID2D1Bitmap* brand_icon_ = nullptr;
   IDWriteFactory* dw_factory_ = nullptr;
 
@@ -166,6 +183,7 @@ class SettingsWindow {
   SettingsCallbacks cb_;
   AppConfig cfg_;
   std::vector<SchemaListEntry> schemas_;
+  std::unordered_map<std::string, SchemaMeta> schema_metas_;
   mutable SchemaMeta detail_meta_;
 
   ThemePalette app_pal_{};

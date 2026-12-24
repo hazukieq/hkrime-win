@@ -13,7 +13,8 @@ namespace hkrime::win {
 class HkrimeTextService final : public ITfTextInputProcessorEx,
                                 public ITfKeyEventSink,
                                 public ITfThreadMgrEventSink,
-                                public ITfCompositionSink {
+                                public ITfCompositionSink,
+                                public ITfTextLayoutSink {
  public:
   explicit HkrimeTextService(HINSTANCE hinst);
   ~HkrimeTextService();
@@ -46,13 +47,20 @@ class HkrimeTextService final : public ITfTextInputProcessorEx,
   // ITfCompositionSink
   STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition* pComposition) override;
 
+  // ITfTextLayoutSink
+  STDMETHODIMP OnLayoutChange(ITfContext* pic, TfLayoutCode lcode, ITfContextView* pView) override;
+
   // Called by internal EditSession
   void ApplyEditResult(TfEditCookie ec, ITfContext* pic, const IpcReply& reply);
+  bool QueryCaretRectInSession(TfEditCookie ec, ITfContext* pic,
+                               ITfContextView* opt_view, ITfRange* opt_range);
 
  private:
   bool ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* out_mods,
                     PanelKind* out_panel = nullptr) const;
+  bool SyncCaretFromContext(ITfContext* pic, bool sync_only);
   void SyncCaretFallback();
+  void SendCaretRect(HWND ref_hwnd, RECT rc);
   void EndComposition(TfEditCookie ec);
   static LRESULT CALLBACK HelperWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
   void CreateHelperWindow();
@@ -70,12 +78,14 @@ class HkrimeTextService final : public ITfTextInputProcessorEx,
   ITfThreadMgr* thread_mgr_ = nullptr;
   TfClientId client_id_ = TF_CLIENTID_NULL;
   DWORD thread_mgr_sink_cookie_ = TF_INVALID_COOKIE;
+  DWORD text_layout_sink_cookie_ = TF_INVALID_COOKIE;
   ITfComposition* composition_ = nullptr;
   ITfContext* context_ = nullptr;
   HWND helper_hwnd_ = nullptr;
   UINT wm_commit_ready_ = 0;
   bool poll_timer_ = false;
   bool foreground_ = false;
+  bool has_valid_tsf_caret_ = false;
   UINT poll_interval_ = 0;
   bool composing_ = false;
   bool panel_open_ = false;

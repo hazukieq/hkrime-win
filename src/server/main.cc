@@ -147,8 +147,6 @@ std::vector<MenuSchemaRow> GetMenuSchemaRows(HkEngine* engine, const hkrime::win
     rows.push_back(std::move(r));
   }
   std::sort(rows.begin(), rows.end(), [](const MenuSchemaRow& a, const MenuSchemaRow& b) {
-    if (a.current != b.current) return a.current > b.current;
-    if (a.enabled != b.enabled) return a.enabled > b.enabled;
     return a.id < b.id;
   });
   return rows;
@@ -240,7 +238,12 @@ struct ServerState {
   HWND ui_hwnd = nullptr;
   HWND host_hwnd = nullptr;
   HINSTANCE hinst = nullptr;
+  hkrime::win::SettingsWindow* settings_win = nullptr;
 };
+
+void NotifySettingsRefresh(ServerState& st) {
+  if (st.settings_win) st.settings_win->PostRefresh();
+}
 
 void EnsureHwModelLocked(ServerState& st) {
   if (st.hw) return;
@@ -575,85 +578,47 @@ void RecreateSessionLocked(ServerState& st, const std::string& schema_id) {
   st.cursor_in_page = 0;
 }
 
-void StartSchemaToggleAsync(ServerState* st, std::string schema_id, bool enable,
-                            bool switch_after) {
-  // Caller (HandleClient) already holds st->mu.
-  if (st->menu_busy) return;
-  st->menu_busy = true;
-  st->menu_busy_hint = enable ? L"正在启用并部署方案…" : L"正在停用并部署方案…";
-  if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
-    const auto ui = BuildPanelUi(*st);
-    PostUiUpdate(*st, ui);
-  }
-  std::thread([st, schema_id = std::move(schema_id), enable, switch_after]() {
-    {
-      std::lock_guard<std::mutex> lk(st->mu);
-      auto& ids = st->cfg.enabled_schemas;
-      auto it = std::find(ids.begin(), ids.end(), schema_id);
-      if (enable) {
-        if (it == ids.end()) ids.push_back(schema_id);
-      } else {
-        const size_t remaining_supported = static_cast<size_t>(std::count_if(
-            ids.begin(), ids.end(),
-            [&](const std::string& id) { return id != schema_id; }));
-        if (remaining_supported >= 1) {
-          ids.erase(std::remove(ids.begin(), ids.end(), schema_id), ids.end());
-        }
-      }
-      SaveConfigLocked(*st);
-      if (enable && switch_after) {
-        st->cfg.active_schema = schema_id;
-      }
-      if (!ids.empty() &&
-          std::find(ids.begin(), ids.end(), st->cfg.active_schema) == ids.end()) {
-        st->cfg.active_schema = ids.front();
-      }
-      // hkrime-core requires no live sessions during deployment.
-      if (st->sess) {
-        hk_session_destroy(st->sess);
-        st->sess = nullptr;
-      }
-      hk_engine_deploy(st->engine, false);
-      RecreateSessionLocked(*st, st->cfg.active_schema);
-      if (enable && switch_after && st->sess) {
-        hk_session_select_schema(st->sess, schema_id.c_str());
-        hkrime::win::SaveActiveSchema(st->user_dir, schema_id);
-      } else {
-        hkrime::win::SaveActiveSchema(st->user_dir, st->cfg.active_schema);
-      }
-      st->menu_busy = false;
-      st->menu_busy_hint.clear();
-      st->panel_cursor = 0;
-      if (switch_after) {
-        st->active_panel = hkrime::win::PanelKind::kNone;
-        hkrime::win::CandidateUiState empty;
-        PostUiUpdate(*st, empty);
-      } else if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
-        const auto ui = BuildPanelUi(*st);
-        PostUiUpdate(*st, ui);
-      } else {
-        hkrime::win::CandidateUiState empty;
-        PostUiUpdate(*st, empty);
-      }
-    }
-  }).detach();
-}
-
 void ToggleSchemaEnable(ServerState& st, const std::string& schema_id, bool enable,
                         bool switch_after) {
   // Caller holds st.mu.
+  // All installed schemas are already indexed in st.engine on startup/deploy;
+  // toggling enabled_schemas only updates config/session state in O(1) with zero deploy stall.
+  auto& ids = st.cfg.enabled_schemas;
+  auto it = std::find(ids.begin(), ids.end(), schema_id);
   if (enable) {
-    StartSchemaToggleAsync(&st, schema_id, true, switch_after);
-    return;
+    if (it == ids.end()) ids.push_back(schema_id);
+  } else {
+    if (it == ids.end()) return;
+    if (ids.size() <= 1) {
+      st.menu_busy_hint = L"至少保留一个已启用的外设方案";
+      return;
+    }
+    ids.erase(std::remove(ids.begin(), ids.end(), schema_id), ids.end());
   }
-  // At least one enabled peripheral schema must remain.
-  const auto it = std::find(st.cfg.enabled_schemas.begin(), st.cfg.enabled_schemas.end(), schema_id);
-  if (it == st.cfg.enabled_schemas.end()) return;
-  if (st.cfg.enabled_schemas.size() <= 1) {
-    st.menu_busy_hint = L"至少保留一个已启用的外设方案";
-    return;
+
+  std::string target_schema = st.cfg.active_schema;
+  if (enable && switch_after) {
+    target_schema = schema_id;
+  } else if (!ids.empty() &&
+             std::find(ids.begin(), ids.end(), target_schema) == ids.end()) {
+    target_schema = ids.front();
   }
-  StartSchemaToggleAsync(&st, schema_id, false, false);
+
+  if (target_schema != st.cfg.active_schema && !target_schema.empty()) {
+    if (st.sess && hk_session_select_schema(st.sess, target_schema.c_str())) {
+      st.cfg.active_schema = target_schema;
+      ApplyRuntimeConfigLocked(st);
+      hkrime::win::SaveActiveSchema(st.user_dir, target_schema);
+    }
+  }
+
+  SaveConfigLocked(st);
+  st.menu_busy = false;
+  st.menu_busy_hint.clear();
+  if (enable && switch_after) {
+    st.active_panel = hkrime::win::PanelKind::kNone;
+  }
+  NotifySettingsRefresh(st);
 }
 
 void CycleSwitchRow(ServerState& st, int row) {
@@ -688,6 +653,7 @@ void CycleSwitchRow(ServerState& st, int row) {
   }
   SaveConfigLocked(st);
   ApplyRuntimeConfigLocked(st);
+  NotifySettingsRefresh(st);
 }
 
 bool HandlePanelKey(ServerState& st, uint32_t kv, uint32_t mods, std::string* out_commit) {
@@ -835,6 +801,7 @@ bool HandlePanelKey(ServerState& st, uint32_t kv, uint32_t mods, std::string* ou
                 ApplyRuntimeConfigLocked(st);
                 hkrime::win::SaveActiveSchema(st.user_dir, r.id);
                 st.active_panel = hkrime::win::PanelKind::kNone;
+                NotifySettingsRefresh(st);
               }
             } else {
               ToggleSchemaEnable(st, r.id, true, true);
@@ -850,6 +817,7 @@ bool HandlePanelKey(ServerState& st, uint32_t kv, uint32_t mods, std::string* ou
           if (pick >= static_cast<int>(rows.size())) return true;
           st.cfg.color_scheme = rows[pick].first;
           SaveConfigLocked(st);
+          NotifySettingsRefresh(st);
           return true;
         }
         case MenuTab::kGuide: {
@@ -898,10 +866,14 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         st.ascii_mode = (req.arg0 != 0);
         handled = true;
       } else if (op == hkrime::win::OpCode::kUpdateCaret) {
-        st.last_caret.left = static_cast<LONG>(req.arg0);
-        st.last_caret.top = static_cast<LONG>(req.arg1);
-        st.last_caret.right = static_cast<LONG>(req.arg0 + req.arg2);
-        st.last_caret.bottom = static_cast<LONG>(req.arg1 + req.arg3);
+        const LONG cx = static_cast<LONG>(static_cast<int32_t>(req.arg0));
+        const LONG cy = static_cast<LONG>(static_cast<int32_t>(req.arg1));
+        const LONG cw = static_cast<LONG>(std::clamp<uint32_t>(req.arg2, 1u, 4096u));
+        const LONG ch = static_cast<LONG>(std::clamp<uint32_t>(req.arg3, 1u, 4096u));
+        st.last_caret.left = cx;
+        st.last_caret.top = cy;
+        st.last_caret.right = cx + cw;
+        st.last_caret.bottom = cy + ch;
         {
           std::lock_guard<std::mutex> ulk(st.ui_mu);
           if (st.pending_ui.visible) {
@@ -986,6 +958,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
                 st.cfg.active_schema = payload;
                 ApplyRuntimeConfigLocked(st);
                 hkrime::win::SaveActiveSchema(st.user_dir, payload);
+                NotifySettingsRefresh(st);
                 handled = true;
               }
             } else if (!st.cfg.enabled_schemas.empty()) {
@@ -1000,6 +973,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
                 st.cfg.active_schema = sid;
                 ApplyRuntimeConfigLocked(st);
                 hkrime::win::SaveActiveSchema(st.user_dir, sid);
+                NotifySettingsRefresh(st);
                 handled = true;
               }
             }
@@ -1269,17 +1243,25 @@ void OpenSettingsDialog(HostContext* ctx, int initial_page = -1) {
   };
   cb.apply_config = [st](const hkrime::win::AppConfig& next) {
     std::lock_guard<std::mutex> lk(st->mu);
+    const std::string prev_schema = st->cfg.active_schema;
     st->cfg = next;
-    hkrime::win::SaveAppConfig(st->user_dir, st->cfg);
-    if (st->sess && !st->cfg.active_schema.empty()) {
-      hk_session_select_schema(st->sess, st->cfg.active_schema.c_str());
+    if (!st->cfg.enabled_schemas.empty() &&
+        std::find(st->cfg.enabled_schemas.begin(), st->cfg.enabled_schemas.end(),
+                  st->cfg.active_schema) == st->cfg.enabled_schemas.end()) {
+      st->cfg.active_schema = st->cfg.enabled_schemas.front();
     }
+    hkrime::win::SaveAppConfig(st->user_dir, st->cfg);
+    if (!st->cfg.active_schema.empty()) {
+      if (st->sess && st->cfg.active_schema != prev_schema) {
+        hk_session_select_schema(st->sess, st->cfg.active_schema.c_str());
+      }
+      hkrime::win::SaveActiveSchema(st->user_dir, st->cfg.active_schema);
+    }
+    ApplyRuntimeConfigLocked(*st);
     if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
       const auto ui = BuildPanelUi(*st);
       PostUiUpdate(*st, ui);
-    }
-    ApplyRuntimeConfigLocked(*st);
-    {
+    } else {
       std::lock_guard<std::mutex> ulk(st->ui_mu);
       if (st->pending_ui.visible) {
         st->pending_ui.palette = hkrime::win::ResolveThemePalette(st->cfg.color_scheme, st->cfg.color_mode);
@@ -1291,13 +1273,13 @@ void OpenSettingsDialog(HostContext* ctx, int initial_page = -1) {
   };
   cb.apply_theme = [st](const std::string& scheme, const std::string& mode) {
     std::lock_guard<std::mutex> lk(st->mu);
-    hkrime::win::AppConfig disk = hkrime::win::LoadAppConfig(st->user_dir, st->engine);
-    disk.color_scheme = scheme;
-    disk.color_mode = mode;
-    hkrime::win::SaveAppConfig(st->user_dir, disk);
     st->cfg.color_scheme = scheme;
     st->cfg.color_mode = mode;
-    {
+    hkrime::win::SaveAppConfig(st->user_dir, st->cfg);
+    if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
+      const auto ui = BuildPanelUi(*st);
+      PostUiUpdate(*st, ui);
+    } else {
       std::lock_guard<std::mutex> ulk(st->ui_mu);
       st->pending_ui.palette = hkrime::win::ResolveThemePalette(scheme, mode);
       if (st->pending_ui.visible && st->ui_hwnd) {
@@ -1311,17 +1293,25 @@ void OpenSettingsDialog(HostContext* ctx, int initial_page = -1) {
       st->cfg.active_schema = sid;
       ApplyRuntimeConfigLocked(*st);
       hkrime::win::SaveActiveSchema(st->user_dir, sid);
+      if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
+        const auto ui = BuildPanelUi(*st);
+        PostUiUpdate(*st, ui);
+      }
     }
   };
-  cb.trigger_deploy = [st]() {
+  cb.trigger_deploy = [st](bool full) {
     std::lock_guard<std::mutex> lk(st->mu);
     if (st->sess) {
       hk_session_destroy(st->sess);
       st->sess = nullptr;
     }
-    hk_engine_deploy(st->engine, true);
+    hk_engine_deploy(st->engine, full);
     st->cfg = hkrime::win::LoadAppConfig(st->user_dir, st->engine);
     RecreateSessionLocked(*st, st->cfg.active_schema);
+    if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
+      const auto ui = BuildPanelUi(*st);
+      PostUiUpdate(*st, ui);
+    }
   };
   cb.get_user_dir_w = [st]() { return Utf8ToWide(st->user_dir); };
 
@@ -1443,11 +1433,20 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         std::wstring dir = Utf8ToWide(ctx->st->user_dir);
         ::ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
       } else if (id == kMenuDeploy) {
-        std::lock_guard<std::mutex> lk(ctx->st->mu);
-        if (ctx->st->sess) { hk_session_destroy(ctx->st->sess); ctx->st->sess = nullptr; }
-        hk_engine_deploy(ctx->st->engine, true);
-        ctx->st->cfg = hkrime::win::LoadAppConfig(ctx->st->user_dir, ctx->st->engine);
-        RecreateSessionLocked(*ctx->st, ctx->st->cfg.active_schema);
+        ServerState* st_ptr = ctx->st;
+        std::thread([st_ptr]() {
+          {
+            std::lock_guard<std::mutex> lk(st_ptr->mu);
+            if (st_ptr->sess) {
+              hk_session_destroy(st_ptr->sess);
+              st_ptr->sess = nullptr;
+            }
+            hk_engine_deploy(st_ptr->engine, true);
+            st_ptr->cfg = hkrime::win::LoadAppConfig(st_ptr->user_dir, st_ptr->engine);
+            RecreateSessionLocked(*st_ptr, st_ptr->cfg.active_schema);
+          }
+          NotifySettingsRefresh(*st_ptr);
+        }).detach();
       } else if (id == kMenuExit) {
         ::PostQuitMessage(0);
       }
@@ -1526,6 +1525,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   st.ui_hwnd = cand_win.hwnd();
 
   hkrime::win::SettingsWindow settings_win;
+  st.settings_win = &settings_win;
   hkrime::win::HandwritingWindow hw_win;
   hw_win.Create(hinst);
   {

@@ -15,11 +15,20 @@ constexpr wchar_t kCandidateWndClass[] = L"HkrimeCandidatePopup";
 constexpr DWORD kDwmwaWindowCornerPreference = 33;
 constexpr DWORD kDwmwcpRound = 2;
 
-constexpr float kMaxVertCardW = 280.0f;
-constexpr float kMaxHorizCardW = 560.0f;
-constexpr float kHorizMaxItemTextW = 156.0f;
+constexpr float kMaxVertCardW = 380.0f;
+constexpr float kMinVertCardW = 188.0f;
+constexpr float kMaxHorizCardW = 640.0f;
+constexpr float kHorizMaxItemTextW = 180.0f;
 constexpr float kCommentGap = 8.0f;
 constexpr float kListRowH = 30.0f;
+constexpr float kPadX = 12.0f;
+constexpr float kHeaderH = 34.0f;
+constexpr float kTabsH = 30.0f;
+constexpr float kFooterH = 24.0f;
+constexpr float kCardRadius = 10.0f;
+constexpr float kRowRadius = 6.0f;
+constexpr D2D1_DRAW_TEXT_OPTIONS kTextOpts =
+    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
 
 D2D1_COLOR_F RgbColor(uint32_t rgb, float alpha = 1.0f) {
   return D2D1::ColorF(
@@ -66,6 +75,9 @@ bool CandidateWindow::Create(HINSTANCE hinst) {
   dw_factory_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                 13.0f, L"zh-CN", &fmt_preedit_);
+  dw_factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                11.0f, L"en-US", &fmt_page_);
   dw_factory_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                 15.0f, L"zh-CN", &fmt_cand_);
@@ -85,18 +97,21 @@ bool CandidateWindow::Create(HINSTANCE hinst) {
                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                 11.5f, L"zh-CN", &fmt_emoji_small_);
 
-  for (auto* f : {fmt_preedit_, fmt_cand_, fmt_index_, fmt_comment_, fmt_hint_,
+  for (auto* f : {fmt_preedit_, fmt_page_, fmt_cand_, fmt_index_, fmt_comment_, fmt_hint_,
                   fmt_emoji_, fmt_emoji_small_}) {
     if (f) {
       f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
       f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
   }
-  if (fmt_cand_) {
+  if (fmt_page_) fmt_page_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+  if (fmt_index_) fmt_index_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+  for (auto* f : {fmt_preedit_, fmt_cand_, fmt_comment_, fmt_hint_}) {
+    if (!f) continue;
     DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     IDWriteInlineObject* ellipsis = nullptr;
-    if (SUCCEEDED(dw_factory_->CreateEllipsisTrimmingSign(fmt_cand_, &ellipsis)) && ellipsis) {
-      fmt_cand_->SetTrimming(&trim, ellipsis);
+    if (SUCCEEDED(dw_factory_->CreateEllipsisTrimmingSign(f, &ellipsis)) && ellipsis) {
+      f->SetTrimming(&trim, ellipsis);
       ellipsis->Release();
     }
   }
@@ -111,6 +126,7 @@ void CandidateWindow::Destroy() {
   if (fmt_comment_) { fmt_comment_->Release(); fmt_comment_ = nullptr; }
   if (fmt_index_) { fmt_index_->Release(); fmt_index_ = nullptr; }
   if (fmt_cand_) { fmt_cand_->Release(); fmt_cand_ = nullptr; }
+  if (fmt_page_) { fmt_page_->Release(); fmt_page_ = nullptr; }
   if (fmt_preedit_) { fmt_preedit_->Release(); fmt_preedit_ = nullptr; }
   if (dw_factory_) { dw_factory_->Release(); dw_factory_ = nullptr; }
   if (d2d_factory_) { d2d_factory_->Release(); d2d_factory_ = nullptr; }
@@ -145,14 +161,44 @@ float CandidateWindow::MeasureTextWidth(const std::wstring& s, IDWriteTextFormat
   if (s.empty() || !dw_factory_ || !fmt) return 0.0f;
   IDWriteTextLayout* layout = nullptr;
   if (FAILED(dw_factory_->CreateTextLayout(
-          s.c_str(), static_cast<UINT32>(s.size()), fmt, 2000.0f, 40.0f, &layout)) ||
+          s.c_str(), static_cast<UINT32>(s.size()), fmt, 4000.0f, 40.0f, &layout)) ||
       !layout) {
     return static_cast<float>(s.size()) * 14.0f;
   }
   DWRITE_TEXT_METRICS m{};
   layout->GetMetrics(&m);
   layout->Release();
-  return m.widthIncludingTrailingWhitespace;
+  return std::ceil(m.widthIncludingTrailingWhitespace);
+}
+
+std::wstring CandidateWindow::FitTailWithEllipsis(const std::wstring& s, IDWriteTextFormat* fmt,
+                                                  float max_w) const {
+  if (s.empty() || max_w <= 12.0f) return {};
+  if (MeasureTextWidth(s, fmt) <= max_w) return s;
+  // Binary search the longest suffix that fits with a leading ellipsis so long
+  // preedit strings always show the active tail the user is currently typing.
+  size_t lo = 1;
+  size_t hi = s.size();
+  while (lo < hi) {
+    const size_t mid = lo + (hi - lo) / 2;
+    const std::wstring cand = L"\u2026" + s.substr(mid);
+    if (MeasureTextWidth(cand, fmt) <= max_w) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (lo >= s.size()) return L"\u2026";
+  return L"\u2026" + s.substr(lo);
+}
+
+void CandidateWindow::DrawClippedText(const std::wstring& text, IDWriteTextFormat* fmt,
+                                      const D2D1_RECT_F& rc, uint32_t rgb, float alpha) {
+  if (!rt_ || !solid_brush_ || !fmt || text.empty() || rc.right <= rc.left || rc.bottom <= rc.top) {
+    return;
+  }
+  solid_brush_->SetColor(RgbColor(rgb, alpha));
+  rt_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt, rc, solid_brush_, kTextOpts);
 }
 
 void CandidateWindow::ApplyState(const CandidateUiState& state) {
@@ -255,10 +301,15 @@ bool CandidateWindow::EnsureResources() {
   const UINT dpi = ::GetDpiForWindow(hwnd_);
   const float fdpi = static_cast<float>(dpi ? dpi : 96);
   rt_->SetDpi(fdpi, fdpi);
+  rt_->CreateSolidColorBrush(RgbColor(0x000000, 1.0f), &solid_brush_);
   return true;
 }
 
 void CandidateWindow::DiscardResources() {
+  if (solid_brush_) {
+    solid_brush_->Release();
+    solid_brush_ = nullptr;
+  }
   if (rt_) {
     rt_->Release();
     rt_ = nullptr;
@@ -266,25 +317,43 @@ void CandidateWindow::DiscardResources() {
 }
 
 void CandidateWindow::ResizeAndPosition() {
-  const UINT dpi = ::GetDpiForWindow(hwnd_);
-  const float scale = static_cast<float>(dpi ? dpi : 96) / 96.0f;
+  POINT caret_pt{state_.caret_rect.left, state_.caret_rect.bottom};
+  HMONITOR mon = ::MonitorFromPoint(caret_pt, MONITOR_DEFAULTTONEAREST);
+  UINT dpi = 0;
+  if (mon) {
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static const GetDpiForMonitorFn kGetDpiForMonitor = []() -> GetDpiForMonitorFn {
+      HMODULE shcore = ::LoadLibraryW(L"shcore.dll");
+      return shcore ? reinterpret_cast<GetDpiForMonitorFn>(
+                          ::GetProcAddress(shcore, "GetDpiForMonitor"))
+                    : nullptr;
+    }();
+    UINT dx = 0, dy = 0;
+    if (kGetDpiForMonitor &&
+        SUCCEEDED(kGetDpiForMonitor(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0) {
+      dpi = dx;
+    }
+  }
+  if (dpi == 0) dpi = ::GetDpiForWindow(hwnd_);
+  if (dpi == 0) dpi = 96;
+  const float scale = static_cast<float>(dpi) / 96.0f;
 
   const bool is_panel = (state_.panel != PanelKind::kNone);
   const bool is_symbols = (state_.panel == PanelKind::kSymbols);
   const bool is_horiz = (!is_panel && state_.horizontal);
 
-  const float header_h = (state_.preedit.empty() && state_.page_label.empty()) ? 6.0f : 34.0f;
-  const float tabs_h = state_.tabs.empty() ? 0.0f : 30.0f;
-  const float footer_h = state_.footer_hint.empty() ? 0.0f : 24.0f;
+  const float header_h = (state_.preedit.empty() && state_.page_label.empty()) ? 6.0f : kHeaderH;
+  const float tabs_h = state_.tabs.empty() ? 0.0f : kTabsH;
+  const float footer_h = state_.footer_hint.empty() ? 0.0f : kFooterH;
 
-  float total_w = 180.0f;
+  float total_w = kMinVertCardW;
   float total_h = 60.0f;
 
-  const float preedit_w = MeasureTextWidth(state_.preedit, fmt_preedit_) + 28.0f +
+  const float preedit_w = MeasureTextWidth(state_.preedit, fmt_preedit_) + kPadX * 2.0f +
                           (state_.page_label.empty()
                                ? 0.0f
-                               : MeasureTextWidth(state_.page_label, fmt_comment_) + 16.0f);
-  const float footer_w = MeasureTextWidth(state_.footer_hint, fmt_hint_) + 28.0f;
+                               : MeasureTextWidth(state_.page_label, fmt_page_) + 18.0f);
+  const float footer_w = MeasureTextWidth(state_.footer_hint, fmt_hint_) + kPadX * 2.0f;
   total_w = std::max({total_w, preedit_w, footer_w, tabs_total_width_ + 24.0f});
 
   int visible_rows = 0;
@@ -313,17 +382,17 @@ void CandidateWindow::ResizeAndPosition() {
     total_w = std::clamp(std::max(total_w, row_sum + 4.0f), 120.0f, kMaxHorizCardW);
     total_h = header_h + (state_.items.empty() ? 6.0f : 34.0f) + footer_h + 6.0f;
   } else {
-    float max_row_w = 176.0f;
+    float max_row_w = kMinVertCardW;
     for (size_t i = 0; i < state_.items.size(); ++i) {
       const auto& it = state_.items[i];
-      float w = 34.0f + std::min(MeasureTextWidth(it.text, fmt_cand_), 200.0f) + 18.0f;
+      float w = 36.0f + std::min(MeasureTextWidth(it.text, fmt_cand_), kMaxVertCardW - 60.0f) + 18.0f;
       if (!effective_comments_[i].empty()) {
         w += kCommentGap + MeasureTextWidth(effective_comments_[i], fmt_comment_) + 4.0f;
       }
       max_row_w = std::max(max_row_w, w);
     }
-    total_w = std::clamp(std::max(total_w, max_row_w), 176.0f, kMaxVertCardW);
-    total_h = header_h + static_cast<float>(state_.items.size()) * kListRowH + footer_h + 5.0f;
+    total_w = std::clamp(std::max(total_w, max_row_w), kMinVertCardW, kMaxVertCardW);
+    total_h = header_h + static_cast<float>(state_.items.size()) * kListRowH + footer_h + 6.0f;
   }
 
   // Store viewport geometry (DIPs) for clipping in Paint.
@@ -341,11 +410,9 @@ void CandidateWindow::ResizeAndPosition() {
   int x = state_.caret_rect.left;
   int y = state_.caret_rect.bottom + static_cast<int>(4.0f * scale);
 
-  POINT pt{state_.caret_rect.left, state_.caret_rect.bottom};
-  HMONITOR mon = ::MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
   MONITORINFO mi{};
   mi.cbSize = sizeof(mi);
-  if (::GetMonitorInfoW(mon, &mi)) {
+  if (mon && ::GetMonitorInfoW(mon, &mi)) {
     const RECT& wa = mi.rcWork;
     if (x + win_w_ > wa.right) x = wa.right - win_w_ - 8;
     if (x < wa.left) x = wa.left + 8;
@@ -375,79 +442,66 @@ void CandidateWindow::ResizeAndPosition() {
 }
 
 void CandidateWindow::Paint() {
-  if (!EnsureResources()) return;
+  if (!EnsureResources() || !solid_brush_) return;
 
   const ThemePalette& pal = state_.palette;
   const D2D1_SIZE_F sz = rt_->GetSize();
   rt_->BeginDraw();
   rt_->Clear(RgbColor(pal.bg));
 
-  ID2D1SolidColorBrush* br_border = nullptr;
-  ID2D1SolidColorBrush* br_divider = nullptr;
-  ID2D1SolidColorBrush* br_preedit = nullptr;
-  ID2D1SolidColorBrush* br_text = nullptr;
-  ID2D1SolidColorBrush* br_index = nullptr;
-  ID2D1SolidColorBrush* br_comment = nullptr;
-  ID2D1SolidColorBrush* br_sel_bg = nullptr;
-  ID2D1SolidColorBrush* br_sel_text = nullptr;
-  ID2D1SolidColorBrush* br_sel_idx = nullptr;
-  ID2D1SolidColorBrush* br_tab_bg = nullptr;
+  auto fill_rr = [&](const D2D1_RECT_F& rc, float r, uint32_t rgb, float alpha = 1.0f) {
+    solid_brush_->SetColor(RgbColor(rgb, alpha));
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(rc, r, r), solid_brush_);
+  };
+  auto draw_line = [&](float x1, float y1, float x2, float y2, uint32_t rgb, float alpha, float w) {
+    solid_brush_->SetColor(RgbColor(rgb, alpha));
+    rt_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), solid_brush_, w);
+  };
 
-  rt_->CreateSolidColorBrush(RgbColor(pal.border), &br_border);
-  rt_->CreateSolidColorBrush(RgbColor(pal.divider, 0.70f), &br_divider);
-  rt_->CreateSolidColorBrush(RgbColor(pal.preedit), &br_preedit);
-  rt_->CreateSolidColorBrush(RgbColor(pal.text), &br_text);
-  rt_->CreateSolidColorBrush(RgbColor(pal.index_text), &br_index);
-  rt_->CreateSolidColorBrush(RgbColor(pal.comment_text), &br_comment);
-  rt_->CreateSolidColorBrush(RgbColor(pal.selected_bg), &br_sel_bg);
-  rt_->CreateSolidColorBrush(RgbColor(pal.selected_text), &br_sel_text);
-  rt_->CreateSolidColorBrush(RgbColor(pal.selected_index, 0.85f), &br_sel_idx);
-  rt_->CreateSolidColorBrush(RgbColor(pal.tab_bg), &br_tab_bg);
-
-  D2D1_ROUNDED_RECT frame = D2D1::RoundedRect(
-      D2D1::RectF(0.5f, 0.5f, sz.width - 0.5f, sz.height - 0.5f), 10.0f, 10.0f);
-  if (br_border) rt_->DrawRoundedRectangle(frame, br_border, 1.0f);
+  solid_brush_->SetColor(RgbColor(pal.border));
+  rt_->DrawRoundedRectangle(
+      D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, sz.width - 0.5f, sz.height - 0.5f),
+                        kCardRadius, kCardRadius),
+      solid_brush_, 1.0f);
 
   float y = 5.0f;
   if (!state_.preedit.empty() || !state_.page_label.empty()) {
     const float page_w = state_.page_label.empty()
                              ? 0.0f
-                             : MeasureTextWidth(state_.page_label, fmt_comment_) + 10.0f;
-    if (!state_.preedit.empty() && fmt_preedit_ && br_preedit) {
-      rt_->DrawTextW(state_.preedit.c_str(), static_cast<UINT32>(state_.preedit.size()),
-                     fmt_preedit_, D2D1::RectF(12.0f, y, sz.width - 12.0f - page_w, y + 23.0f),
-                     br_preedit);
+                             : MeasureTextWidth(state_.page_label, fmt_page_) + 4.0f;
+    const float page_gap = state_.page_label.empty() ? 0.0f : 12.0f;
+    const float preedit_right = std::max(kPadX + 12.0f, sz.width - kPadX - page_w - page_gap);
+    if (!state_.preedit.empty() && fmt_preedit_) {
+      const std::wstring fitted =
+          FitTailWithEllipsis(state_.preedit, fmt_preedit_, preedit_right - kPadX);
+      DrawClippedText(fitted, fmt_preedit_,
+                      D2D1::RectF(kPadX, y, preedit_right, y + 24.0f), pal.preedit);
     }
-    if (!state_.page_label.empty() && fmt_comment_ && br_comment) {
-      rt_->DrawTextW(state_.page_label.c_str(), static_cast<UINT32>(state_.page_label.size()),
-                     fmt_comment_, D2D1::RectF(sz.width - 8.0f - page_w, y,
-                                               sz.width - 8.0f, y + 23.0f),
-                     br_comment);
+    if (!state_.page_label.empty() && fmt_page_) {
+      DrawClippedText(state_.page_label, fmt_page_,
+                      D2D1::RectF(sz.width - kPadX - page_w, y, sz.width - kPadX, y + 24.0f),
+                      pal.comment_text);
     }
     y += 26.0f;
-    if (br_divider) {
-      rt_->DrawLine(D2D1::Point2F(10.0f, y - 1.0f), D2D1::Point2F(sz.width - 10.0f, y - 1.0f),
-                    br_divider, 0.75f);
-    }
+    draw_line(10.0f, y - 1.0f, sz.width - 10.0f, y - 1.0f, pal.divider, 0.70f, 0.75f);
     y += 3.0f;
   }
 
   if (!state_.tabs.empty() && fmt_comment_) {
+    rt_->PushAxisAlignedClip(D2D1::RectF(8.0f, y, sz.width - 8.0f, y + 24.0f),
+                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     float tx = 10.0f;
     for (size_t ti = 0; ti < state_.tabs.size(); ++ti) {
       const bool cur = (static_cast<int>(ti) == state_.active_tab);
       const float tw = MeasureTextWidth(state_.tabs[ti], fmt_comment_) + 14.0f;
       D2D1_RECT_F trc = D2D1::RectF(tx, y, tx + tw, y + 22.0f);
-      if (cur && br_sel_bg) {
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(trc, 5.0f, 5.0f), br_sel_bg);
-      } else if (br_tab_bg) {
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(trc, 5.0f, 5.0f), br_tab_bg);
-      }
-      rt_->DrawTextW(state_.tabs[ti].c_str(), static_cast<UINT32>(state_.tabs[ti].size()),
-                     fmt_comment_, D2D1::RectF(tx + 7.0f, y, tx + tw - 5.0f, y + 22.0f),
-                     cur ? br_sel_text : br_text);
+      fill_rr(trc, 5.0f, cur ? pal.selected_bg : pal.tab_bg);
+      DrawClippedText(state_.tabs[ti], fmt_comment_,
+                      D2D1::RectF(tx + 7.0f, y, tx + tw - 5.0f, y + 22.0f),
+                      cur ? pal.selected_text : pal.text);
       tx += tw + 5.0f;
     }
+    rt_->PopAxisAlignedClip();
     y += 27.0f;
   }
 
@@ -473,9 +527,7 @@ void CandidateWindow::Paint() {
       const float cx = grid_x + static_cast<float>(col) * cell_w;
       const float cy = y + static_cast<float>(row) * 34.0f;
       D2D1_RECT_F crc = D2D1::RectF(cx + 2.0f, cy, cx + cell_w - 2.0f, cy + 32.0f);
-      if (active && br_sel_bg) {
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(crc, 6.0f, 6.0f), br_sel_bg);
-      }
+      if (active) fill_rr(crc, kRowRadius, pal.selected_bg);
       const auto& it = state_.items[idx];
       const bool small_font = it.text.size() >= 4;
       IDWriteTextFormat* symbol_fmt =
@@ -490,9 +542,8 @@ void CandidateWindow::Paint() {
             layout) {
           layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
           layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-          rt_->DrawTextLayout(D2D1::Point2F(cx + 3.0f, cy), layout,
-                              active ? br_sel_text : br_text,
-                              D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+          solid_brush_->SetColor(RgbColor(active ? pal.selected_text : pal.text));
+          rt_->DrawTextLayout(D2D1::Point2F(cx + 3.0f, cy), layout, solid_brush_, kTextOpts);
           layout->Release();
         }
       }
@@ -500,7 +551,6 @@ void CandidateWindow::Paint() {
     rt_->PopAxisAlignedClip();
     y = panel_viewport_.bottom + 2.0f;
   } else if (is_panel) {
-    // Menu / clipboard scrollable list.
     const int visible_rows = std::max(1, VisiblePanelRows());
     const float view_h = static_cast<float>(visible_rows) * kListRowH;
     rt_->PushAxisAlignedClip(D2D1::RectF(4.0f, y, sz.width - 4.0f, y + view_h),
@@ -512,43 +562,30 @@ void CandidateWindow::Paint() {
       const auto& it = state_.items[idx];
       const bool active = (idx == state_.highlighted);
       const float ry = y + static_cast<float>(vi) * kListRowH;
-      const D2D1_RECT_F row_rc = D2D1::RectF(6.0f, ry, sz.width - 6.0f, ry + kListRowH - 2.0f);
-      if (active && br_sel_bg) {
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(row_rc, 6.0f, 6.0f), br_sel_bg);
-      }
+      const D2D1_RECT_F row_rc = D2D1::RectF(6.0f, ry + 1.0f, sz.width - 6.0f, ry + kListRowH - 1.0f);
+      if (active) fill_rr(row_rc, kRowRadius, pal.selected_bg);
       const std::wstring idx_str = std::to_wstring(idx + 1) + L".";
-      if (fmt_index_) {
-        rt_->DrawTextW(idx_str.c_str(), static_cast<UINT32>(idx_str.size()), fmt_index_,
-                       D2D1::RectF(13.0f, ry, 34.0f, ry + kListRowH - 2.0f),
-                       active ? br_sel_idx : br_index);
-      }
-      float right_limit = sz.width - 12.0f;
+      DrawClippedText(idx_str, fmt_index_,
+                      D2D1::RectF(10.0f, ry, 34.0f, ry + kListRowH),
+                      active ? pal.selected_index : pal.index_text, active ? 0.85f : 1.0f);
+      float right_limit = sz.width - kPadX;
       if (!it.badge.empty() && fmt_comment_) {
-        const float bw = MeasureTextWidth(it.badge, fmt_comment_) + 12.0f;
+        const float bw = MeasureTextWidth(it.badge, fmt_comment_) + 14.0f;
         if (state_.menu_badge_pill) {
-          const D2D1_RECT_F brc = D2D1::RectF(right_limit - bw, ry + 4.0f,
-                                               right_limit, ry + kListRowH - 8.0f);
-          ID2D1SolidColorBrush* pill_br = nullptr;
-          const uint32_t pill_rgb = active ? pal.selected_text : pal.accent;
-          const float pill_alpha = active ? 0.18f : 0.12f;
-          if (SUCCEEDED(rt_->CreateSolidColorBrush(RgbColor(pill_rgb, pill_alpha), &pill_br)) &&
-              pill_br) {
-            rt_->FillRoundedRectangle(D2D1::RoundedRect(brc, 6.0f, 6.0f), pill_br);
-            pill_br->Release();
-          }
+          const D2D1_RECT_F brc = D2D1::RectF(right_limit - bw, ry + 5.0f,
+                                              right_limit, ry + kListRowH - 5.0f);
+          fill_rr(brc, 6.0f, active ? pal.selected_text : pal.accent, active ? 0.18f : 0.12f);
         }
-        rt_->DrawTextW(it.badge.c_str(), static_cast<UINT32>(it.badge.size()), fmt_comment_,
-                       D2D1::RectF(right_limit - bw + 4.0f, ry, right_limit,
-                                   ry + kListRowH - 2.0f),
-                       active ? br_sel_idx : br_comment);
-        right_limit -= (bw + 4.0f);
+        DrawClippedText(it.badge, fmt_comment_,
+                        D2D1::RectF(right_limit - bw + 7.0f, ry, right_limit - 5.0f, ry + kListRowH),
+                        active ? pal.selected_index : pal.comment_text, active ? 0.90f : 1.0f);
+        right_limit -= (bw + 8.0f);
       }
-      if (fmt_cand_) {
-        ID2D1SolidColorBrush* title_br = active ? br_sel_text
-                                                : (it.muted ? br_index : br_text);
-        rt_->DrawTextW(it.text.c_str(), static_cast<UINT32>(it.text.size()), fmt_cand_,
-                       D2D1::RectF(38.0f, ry, right_limit, ry + kListRowH - 2.0f), title_br);
-      }
+      const uint32_t title_rgb = active ? pal.selected_text
+                                        : (it.muted ? pal.index_text : pal.text);
+      DrawClippedText(it.text, fmt_cand_,
+                      D2D1::RectF(36.0f, ry, std::max(44.0f, right_limit), ry + kListRowH),
+                      title_rgb);
     }
     rt_->PopAxisAlignedClip();
     y += view_h + 2.0f;
@@ -559,31 +596,29 @@ void CandidateWindow::Paint() {
       const bool active = (static_cast<int>(i) == state_.highlighted);
       const float iw = (i < horiz_item_widths_.size()) ? horiz_item_widths_[i] : 72.0f;
       if (x + iw > sz.width - 5.0f && i > 0) break;
-      D2D1_RECT_F irc = D2D1::RectF(x, y, x + iw, y + row_h);
-      if (active && br_sel_bg) {
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(irc, 6.0f, 6.0f), br_sel_bg);
-      }
+      const float clamped_right = std::min(x + iw, sz.width - 6.0f);
+      D2D1_RECT_F irc = D2D1::RectF(x, y, clamped_right, y + row_h);
+      if (active) fill_rr(irc, kRowRadius, pal.selected_bg);
       const std::wstring idx_s = std::to_wstring(i + 1);
-      if (fmt_index_) {
-        rt_->DrawTextW(idx_s.c_str(), static_cast<UINT32>(idx_s.size()), fmt_index_,
-                       D2D1::RectF(x + 6.0f, y, x + 20.0f, y + row_h),
-                       active ? br_sel_idx : br_index);
-      }
+      DrawClippedText(idx_s, fmt_index_, D2D1::RectF(x + 4.0f, y, x + 20.0f, y + row_h),
+                      active ? pal.selected_index : pal.index_text, active ? 0.85f : 1.0f);
       const auto& it = state_.items[i];
+      const bool has_cmt = (i < effective_comments_.size() && !effective_comments_[i].empty());
+      const float cmt_w = has_cmt
+                              ? MeasureTextWidth(effective_comments_[i], fmt_comment_) + 6.0f
+                              : 0.0f;
+      const float text_max_right = std::max(x + 24.0f, clamped_right - 6.0f - cmt_w);
       const float full_text_w = MeasureTextWidth(it.text, fmt_cand_);
-      const float text_w = std::min(full_text_w, 156.0f);
-      if (fmt_cand_) {
-        rt_->DrawTextW(it.text.c_str(), static_cast<UINT32>(it.text.size()), fmt_cand_,
-                       D2D1::RectF(x + 21.0f, y, x + 21.0f + text_w + 1.0f, y + row_h),
-                       active ? br_sel_text : br_text);
-      }
-      if (i < effective_comments_.size() && !effective_comments_[i].empty() && fmt_comment_) {
-        const float cx = x + 21.0f + text_w + 4.0f;
-        if (cx + 10.0f < x + iw) {
-          rt_->DrawTextW(effective_comments_[i].c_str(),
-                         static_cast<UINT32>(effective_comments_[i].size()), fmt_comment_,
-                         D2D1::RectF(cx, y, x + iw - 4.0f, y + row_h),
-                         active ? br_sel_idx : br_comment);
+      const float text_w = std::min({full_text_w, kHorizMaxItemTextW, text_max_right - (x + 21.0f)});
+      DrawClippedText(it.text, fmt_cand_,
+                      D2D1::RectF(x + 21.0f, y, x + 21.0f + std::max(8.0f, text_w) + 2.0f, y + row_h),
+                      active ? pal.selected_text : pal.text);
+      if (has_cmt && fmt_comment_) {
+        const float cx = x + 21.0f + text_w + 5.0f;
+        if (cx + 10.0f < clamped_right - 4.0f) {
+          DrawClippedText(effective_comments_[i], fmt_comment_,
+                          D2D1::RectF(cx, y, clamped_right - 4.0f, y + row_h),
+                          active ? pal.selected_index : pal.comment_text, active ? 0.85f : 1.0f);
         }
       }
       x += iw + 4.0f;
@@ -594,53 +629,40 @@ void CandidateWindow::Paint() {
     for (size_t i = 0; i < state_.items.size(); ++i) {
       const bool active = (static_cast<int>(i) == state_.highlighted);
       const D2D1_RECT_F row_rc = D2D1::RectF(6.0f, y, sz.width - 6.0f, y + row_h);
-      if (active && br_sel_bg) {
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(row_rc, 6.0f, 6.0f), br_sel_bg);
-      }
+      if (active) fill_rr(row_rc, kRowRadius, pal.selected_bg);
       const std::wstring idx_str = std::to_wstring(i + 1);
-      if (fmt_index_) {
-        rt_->DrawTextW(idx_str.c_str(), static_cast<UINT32>(idx_str.size()),
-                       fmt_index_, D2D1::RectF(12.0f, y, 28.0f, y + row_h),
-                       active ? br_sel_idx : br_index);
-      }
+      DrawClippedText(idx_str, fmt_index_, D2D1::RectF(10.0f, y, 28.0f, y + row_h),
+                      active ? pal.selected_index : pal.index_text, active ? 0.85f : 1.0f);
       const auto& it = state_.items[i];
       const bool has_cmt = (i < effective_comments_.size() && !effective_comments_[i].empty());
-      float right_limit = sz.width - 12.0f;
+      const float right_limit = sz.width - kPadX;
       const float cmt_w = has_cmt
                               ? kCommentGap + MeasureTextWidth(effective_comments_[i], fmt_comment_)
                               : 0.0f;
-      const float avail_text_w = std::max(30.0f, right_limit - 31.0f - cmt_w);
+      const float avail_text_w = std::max(30.0f, right_limit - 32.0f - cmt_w);
       const float full_w = MeasureTextWidth(it.text, fmt_cand_);
       const float draw_w = std::min(full_w, avail_text_w);
-      if (fmt_cand_) {
-        rt_->DrawTextW(it.text.c_str(), static_cast<UINT32>(it.text.size()),
-                       fmt_cand_, D2D1::RectF(31.0f, y, 31.0f + draw_w + 1.0f, y + row_h),
-                       active ? br_sel_text : br_text);
-      }
+      DrawClippedText(it.text, fmt_cand_,
+                      D2D1::RectF(32.0f, y, 32.0f + draw_w + 2.0f, y + row_h),
+                      active ? pal.selected_text : pal.text);
       if (has_cmt && fmt_comment_) {
-        const float cx = 31.0f + draw_w + kCommentGap;
-        rt_->DrawTextW(effective_comments_[i].c_str(),
-                       static_cast<UINT32>(effective_comments_[i].size()), fmt_comment_,
-                       D2D1::RectF(cx, y, right_limit, y + row_h),
-                       active ? br_sel_idx : br_comment);
+        const float cx = 32.0f + draw_w + kCommentGap;
+        if (cx + 8.0f < right_limit) {
+          DrawClippedText(effective_comments_[i], fmt_comment_,
+                          D2D1::RectF(cx, y, right_limit, y + row_h),
+                          active ? pal.selected_index : pal.comment_text, active ? 0.85f : 1.0f);
+        }
       }
-      y += 30.0f;
+      y += kListRowH;
     }
   }
 
-  if (!state_.footer_hint.empty() && fmt_hint_ && br_comment) {
-    if (br_divider) {
-      rt_->DrawLine(D2D1::Point2F(10.0f, sz.height - 24.0f),
-                    D2D1::Point2F(sz.width - 10.0f, sz.height - 24.0f), br_divider, 0.75f);
-    }
-    rt_->DrawTextW(state_.footer_hint.c_str(), static_cast<UINT32>(state_.footer_hint.size()),
-                   fmt_hint_, D2D1::RectF(12.0f, sz.height - 23.0f, sz.width - 12.0f, sz.height - 3.0f),
-                   br_comment);
-  }
-
-  for (auto* b : {br_tab_bg, br_sel_idx, br_sel_text, br_sel_bg, br_comment,
-                  br_index, br_text, br_preedit, br_divider, br_border}) {
-    if (b) b->Release();
+  if (!state_.footer_hint.empty() && fmt_hint_) {
+    draw_line(10.0f, sz.height - kFooterH, sz.width - 10.0f, sz.height - kFooterH,
+              pal.divider, 0.70f, 0.75f);
+    DrawClippedText(state_.footer_hint, fmt_hint_,
+                    D2D1::RectF(kPadX, sz.height - kFooterH + 1.0f, sz.width - kPadX, sz.height - 3.0f),
+                    pal.comment_text);
   }
 
   if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) {

@@ -114,6 +114,8 @@ class HandwritingWindow {
   ID2D1Factory* d2d_factory_ = nullptr;
   IDWriteFactory* dw_factory_ = nullptr;
   ID2D1HwndRenderTarget* rt_ = nullptr;
+  ID2D1SolidColorBrush* solid_brush_ = nullptr;
+  ID2D1StrokeStyle* stroke_style_ = nullptr;
 
   IDWriteTextFormat* fmt_title_ = nullptr;
   IDWriteTextFormat* fmt_hint_ = nullptr;

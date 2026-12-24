@@ -64,14 +64,20 @@ class CandidateWindow {
   void ResizeAndPosition();
   void RebuildLayout();
   float MeasureTextWidth(const std::wstring& s, IDWriteTextFormat* fmt) const;
+  std::wstring FitTailWithEllipsis(const std::wstring& s, IDWriteTextFormat* fmt,
+                                   float max_w) const;
+  void DrawClippedText(const std::wstring& text, IDWriteTextFormat* fmt,
+                       const D2D1_RECT_F& rc, uint32_t rgb, float alpha = 1.0f);
   int SymbolColumns() const;
   int VisiblePanelRows() const;
 
   HWND hwnd_ = nullptr;
   ID2D1Factory* d2d_factory_ = nullptr;
   ID2D1HwndRenderTarget* rt_ = nullptr;
+  ID2D1SolidColorBrush* solid_brush_ = nullptr;
   IDWriteFactory* dw_factory_ = nullptr;
   IDWriteTextFormat* fmt_preedit_ = nullptr;
+  IDWriteTextFormat* fmt_page_ = nullptr;
   IDWriteTextFormat* fmt_cand_ = nullptr;
   IDWriteTextFormat* fmt_index_ = nullptr;
   IDWriteTextFormat* fmt_comment_ = nullptr;

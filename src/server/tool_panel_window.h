@@ -98,6 +98,7 @@ class ToolPanelWindow {
   ID2D1Factory* d2d_factory_ = nullptr;
   IDWriteFactory* dw_factory_ = nullptr;
   ID2D1HwndRenderTarget* rt_ = nullptr;
+  ID2D1SolidColorBrush* solid_brush_ = nullptr;
 
   IDWriteTextFormat* fmt_body_ = nullptr;
   IDWriteTextFormat* fmt_body_bold_ = nullptr;

@@ -1,5 +1,6 @@
 #include "tsf/text_service.h"
 
+#include <algorithm>
 #include <cwchar>
 #include <string>
 
@@ -78,6 +79,89 @@ class HkrimeEditSession final : public ITfEditSession {
   IpcReply reply_;
 };
 
+class CaretQueryEditSession final : public ITfEditSession {
+ public:
+  CaretQueryEditSession(HkrimeTextService* svc, ITfContext* ctx, ITfContextView* view = nullptr)
+      : svc_(svc), ctx_(ctx), view_(view) {
+    svc_->AddRef();
+    ctx_->AddRef();
+    if (view_) view_->AddRef();
+  }
+  ~CaretQueryEditSession() {
+    if (view_) view_->Release();
+    ctx_->Release();
+    svc_->Release();
+  }
+
+  STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv) return E_INVALIDARG;
+    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+      *ppv = static_cast<ITfEditSession*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+  STDMETHODIMP_(ULONG) AddRef() override { return ++ref_; }
+  STDMETHODIMP_(ULONG) Release() override {
+    LONG r = --ref_;
+    if (r == 0) delete this;
+    return r;
+  }
+
+  STDMETHODIMP DoEditSession(TfEditCookie ec) override {
+    ok_ = svc_->QueryCaretRectInSession(ec, ctx_, view_, nullptr);
+    return S_OK;
+  }
+
+  bool ok() const { return ok_; }
+
+ private:
+  std::atomic<LONG> ref_{1};
+  HkrimeTextService* svc_;
+  ITfContext* ctx_;
+  ITfContextView* view_;
+  bool ok_ = false;
+};
+
+bool IsPlausibleCaretRect(const RECT& rc) {
+  // Reject uninitialized / degenerate {0,0,0,0} rects that Chromium/Electron
+  // sometimes return with S_OK before Blink finishes layout.
+  if (rc.left == 0 && rc.top == 0 && rc.right == 0 && rc.bottom == 0) return false;
+  const LONG w = rc.right - rc.left;
+  const LONG h = rc.bottom - rc.top;
+  if (w < 0 || h < 0 || w > 4096 || h > 4096) return false;
+  if (w == 0 && h == 0) return false;
+  return true;
+}
+
+void NormalizeRectToPhysicalScreen(HWND hwnd, RECT* rc) {
+  if (!hwnd || !rc || !::IsWindow(hwnd)) return;
+  using GetWindowDpiAwarenessContextFn = DPI_AWARENESS_CONTEXT(WINAPI*)(HWND);
+  using GetAwarenessFromDpiAwarenessContextFn = DPI_AWARENESS(WINAPI*)(DPI_AWARENESS_CONTEXT);
+  using LogicalToPhysicalPointForPerMonitorDpiFn = BOOL(WINAPI*)(HWND, LPPOINT);
+  HMODULE u32 = ::GetModuleHandleW(L"user32.dll");
+  if (!u32) return;
+  auto get_ctx = reinterpret_cast<GetWindowDpiAwarenessContextFn>(
+      ::GetProcAddress(u32, "GetWindowDpiAwarenessContext"));
+  auto get_aware = reinterpret_cast<GetAwarenessFromDpiAwarenessContextFn>(
+      ::GetProcAddress(u32, "GetAwarenessFromDpiAwarenessContext"));
+  auto l2p = reinterpret_cast<LogicalToPhysicalPointForPerMonitorDpiFn>(
+      ::GetProcAddress(u32, "LogicalToPhysicalPointForPerMonitorDPI"));
+  if (!get_ctx || !get_aware || !l2p) return;
+  const DPI_AWARENESS awareness = get_aware(get_ctx(hwnd));
+  if (awareness == DPI_AWARENESS_PER_MONITOR_AWARE) return;
+  POINT tl{rc->left, rc->top};
+  POINT br{rc->right, rc->bottom};
+  if (l2p(hwnd, &tl) && l2p(hwnd, &br)) {
+    rc->left = tl.x;
+    rc->top = tl.y;
+    rc->right = br.x;
+    rc->bottom = br.y;
+  }
+}
+
 // Map OEM/digit virtual keys to ASCII punctuation for hkrime-core Chinese punctuation handling.
 uint32_t TranslateChinesePunctuation(WPARAM vk, bool shift) {
   switch (vk) {
@@ -123,6 +207,8 @@ STDMETHODIMP HkrimeTextService::QueryInterface(REFIID riid, void** ppv) {
     *ppv = static_cast<ITfThreadMgrEventSink*>(this);
   } else if (IsEqualIID(riid, IID_ITfCompositionSink)) {
     *ppv = static_cast<ITfCompositionSink*>(this);
+  } else if (IsEqualIID(riid, IID_ITfTextLayoutSink)) {
+    *ppv = static_cast<ITfTextLayoutSink*>(this);
   } else {
     *ppv = nullptr;
     return E_NOINTERFACE;
@@ -261,9 +347,27 @@ void HkrimeTextService::UpdatePollTimer() {
 
 void HkrimeTextService::SetActiveContext(ITfContext* pic) {
   if (pic == context_) return;
+  if (context_ && text_layout_sink_cookie_ != TF_INVALID_COOKIE) {
+    ITfSource* src = nullptr;
+    if (SUCCEEDED(context_->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&src))) && src) {
+      src->UnadviseSink(text_layout_sink_cookie_);
+      src->Release();
+    }
+    text_layout_sink_cookie_ = TF_INVALID_COOKIE;
+  }
   if (pic) pic->AddRef();
   if (context_) context_->Release();
   context_ = pic;
+  has_valid_tsf_caret_ = false;
+  if (context_) {
+    ITfSource* src = nullptr;
+    if (SUCCEEDED(context_->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&src))) && src) {
+      src->AdviseSink(IID_ITfTextLayoutSink,
+                      static_cast<ITfTextLayoutSink*>(this),
+                      &text_layout_sink_cookie_);
+      src->Release();
+    }
+  }
 }
 
 void HkrimeTextService::CaptureContextFromDocument(ITfDocumentMgr* dim) {
@@ -380,6 +484,88 @@ STDMETHODIMP HkrimeTextService::OnCompositionTerminated(TfEditCookie, ITfComposi
   return S_OK;
 }
 
+STDMETHODIMP HkrimeTextService::OnLayoutChange(ITfContext* pic, TfLayoutCode lcode,
+                                               ITfContextView* pView) {
+  if (lcode != TF_LC_CHANGE || !pic || client_id_ == TF_CLIENTID_NULL) return S_OK;
+  if (!composing_ && !panel_open_) return S_OK;
+  auto* es = new CaretQueryEditSession(this, pic, pView);
+  HRESULT hr = S_OK;
+  pic->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
+  es->Release();
+  return S_OK;
+}
+
+void HkrimeTextService::SendCaretRect(HWND ref_hwnd, RECT rc) {
+  if (!IsPlausibleCaretRect(rc)) return;
+  if (ref_hwnd) NormalizeRectToPhysicalScreen(ref_hwnd, &rc);
+  const LONG w = std::max<LONG>(1, rc.right - rc.left);
+  const LONG h = std::max<LONG>(1, rc.bottom - rc.top);
+  pipe_.Call(OpCode::kUpdateCaret,
+             static_cast<uint32_t>(static_cast<int32_t>(rc.left)),
+             static_cast<uint32_t>(static_cast<int32_t>(rc.top)),
+             static_cast<uint32_t>(w),
+             static_cast<uint32_t>(h));
+}
+
+bool HkrimeTextService::QueryCaretRectInSession(TfEditCookie ec, ITfContext* pic,
+                                                ITfContextView* opt_view,
+                                                ITfRange* opt_range) {
+  if (!pic) return false;
+  ITfContextView* view = opt_view;
+  bool release_view = false;
+  if (!view) {
+    if (FAILED(pic->GetActiveView(&view)) || !view) return false;
+    release_view = true;
+  }
+
+  ITfRange* range = opt_range;
+  bool release_range = false;
+  if (!range && composition_) {
+    if (SUCCEEDED(composition_->GetRange(&range)) && range) {
+      release_range = true;
+    }
+  }
+  if (!range) {
+    TF_SELECTION sel{};
+    ULONG fetched = 0;
+    if (SUCCEEDED(pic->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) &&
+        fetched > 0 && sel.range) {
+      range = sel.range;
+      release_range = true;
+    }
+  }
+
+  bool ok = false;
+  if (range) {
+    RECT rc{};
+    BOOL clipped = FALSE;
+    if (SUCCEEDED(view->GetTextExt(ec, range, &rc, &clipped)) && IsPlausibleCaretRect(rc)) {
+      HWND view_hwnd = nullptr;
+      view->GetWnd(&view_hwnd);
+      if (!view_hwnd) view_hwnd = ::GetFocus();
+      SendCaretRect(view_hwnd, rc);
+      has_valid_tsf_caret_ = true;
+      ok = true;
+    }
+  }
+
+  if (release_range && range) range->Release();
+  if (release_view && view) view->Release();
+  return ok;
+}
+
+bool HkrimeTextService::SyncCaretFromContext(ITfContext* pic, bool sync_only) {
+  if (!pic || client_id_ == TF_CLIENTID_NULL) return false;
+  auto* es = new CaretQueryEditSession(this, pic, nullptr);
+  HRESULT hr = S_OK;
+  const DWORD flags = sync_only ? (TF_ES_SYNC | TF_ES_READ)
+                                : (TF_ES_ASYNCDONTCARE | TF_ES_READ);
+  const HRESULT req_hr = pic->RequestEditSession(client_id_, es, flags, &hr);
+  const bool ok = SUCCEEDED(req_hr) && SUCCEEDED(hr) && es->ok();
+  es->Release();
+  return ok;
+}
+
 void HkrimeTextService::SyncCaretFallback() {
   GUITHREADINFO gti{};
   gti.cbSize = sizeof(gti);
@@ -389,21 +575,21 @@ void HkrimeTextService::SyncCaretFallback() {
     POINT br{rc.right, rc.bottom};
     ::ClientToScreen(gti.hwndCaret, &tl);
     ::ClientToScreen(gti.hwndCaret, &br);
-    if (br.y > tl.y) {
-      pipe_.Call(OpCode::kUpdateCaret,
-                 static_cast<uint32_t>(tl.x),
-                 static_cast<uint32_t>(tl.y),
-                 static_cast<uint32_t>(br.x - tl.x),
-                 static_cast<uint32_t>(br.y - tl.y));
+    RECT screen_rc{tl.x, tl.y, br.x, br.y};
+    if (IsPlausibleCaretRect(screen_rc)) {
+      SendCaretRect(gti.hwndCaret, screen_rc);
       return;
     }
   }
+  // Electron/Chromium apps do not expose a Win32 caret (hwndCaret == NULL).
+  // Never overwrite a previously valid TSF GetTextExt position with a coarse
+  // top-left window guess; wait for ApplyEditResult / OnLayoutChange instead.
+  if (has_valid_tsf_caret_) return;
   if (gti.hwndFocus) {
     RECT rc{};
     if (::GetWindowRect(gti.hwndFocus, &rc)) {
-      pipe_.Call(OpCode::kUpdateCaret,
-                 static_cast<uint32_t>(rc.left + 40),
-                 static_cast<uint32_t>(rc.top + 60), 2, 24);
+      RECT guess{rc.left + 40, rc.top + 60, rc.left + 42, rc.top + 84};
+      SendCaretRect(gti.hwndFocus, guess);
     }
   }
 }
@@ -576,11 +762,11 @@ STDMETHODIMP HkrimeTextService::OnKeyDown(ITfContext* pic, WPARAM wparam, LPARAM
 
   IpcReply reply;
   if (panel != PanelKind::kNone) {
-    SyncCaretFallback();
+    if (!SyncCaretFromContext(pic, true)) SyncCaretFallback();
     reply = pipe_.Call(OpCode::kOpenPanel, static_cast<uint32_t>(panel), HelperHwndU32());
   } else {
     if (!composing_ && !panel_open_) {
-      SyncCaretFallback();
+      if (!SyncCaretFromContext(pic, true)) SyncCaretFallback();
     }
     reply = pipe_.Call(OpCode::kKeyEvent, kv, mods);
   }
@@ -593,7 +779,8 @@ STDMETHODIMP HkrimeTextService::OnKeyDown(ITfContext* pic, WPARAM wparam, LPARAM
   composing_ = reply.composing;
   panel_open_ = reply.panel_open;
   UpdatePollTimer();
-  if (pic && (!reply.commit_text.empty() || !reply.preedit.empty() || composition_)) {
+  if (pic && (!reply.commit_text.empty() || !reply.preedit.empty() || composition_ ||
+              composing_ || panel_open_)) {
     auto* es = new HkrimeEditSession(this, pic, std::move(reply));
     HRESULT hr_sess = S_OK;
     pic->RequestEditSession(client_id_, es, TF_ES_SYNC | TF_ES_READWRITE, &hr_sess);
@@ -674,30 +861,22 @@ void HkrimeTextService::ApplyEditResult(TfEditCookie ec, ITfContext* pic, const 
       ITfRange* range = nullptr;
       if (SUCCEEDED(composition_->GetRange(&range)) && range) {
         range->SetText(ec, 0, wpre.c_str(), static_cast<LONG>(wpre.size()));
-
-        ITfContextView* view = nullptr;
-        if (SUCCEEDED(pic->GetActiveView(&view)) && view) {
-          RECT rc{};
-          BOOL clipped = FALSE;
-          if (SUCCEEDED(view->GetTextExt(ec, range, &rc, &clipped))) {
-            pipe_.Call(OpCode::kUpdateCaret,
-                       static_cast<uint32_t>(rc.left),
-                       static_cast<uint32_t>(rc.top),
-                       static_cast<uint32_t>(rc.right - rc.left),
-                       static_cast<uint32_t>(rc.bottom - rc.top));
-          }
-          view->Release();
-        }
+        QueryCaretRectInSession(ec, pic, nullptr, range);
         range->Release();
       }
     }
-  } else if (composition_) {
-    ITfRange* range = nullptr;
-    if (SUCCEEDED(composition_->GetRange(&range)) && range) {
-      range->SetText(ec, 0, L"", 0);
-      range->Release();
+  } else {
+    if (composition_) {
+      ITfRange* range = nullptr;
+      if (SUCCEEDED(composition_->GetRange(&range)) && range) {
+        range->SetText(ec, 0, L"", 0);
+        range->Release();
+      }
+      EndComposition(ec);
     }
-    EndComposition(ec);
+    if (reply.composing || reply.panel_open) {
+      QueryCaretRectInSession(ec, pic, nullptr, nullptr);
+    }
   }
 
   if (ctx_comp) ctx_comp->Release();

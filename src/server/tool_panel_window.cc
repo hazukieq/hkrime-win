@@ -25,31 +25,26 @@ D2D1_COLOR_F RgbColor(uint32_t rgb, float alpha = 1.0f) {
       static_cast<float>(rgb & 0xFF) / 255.0f, alpha);
 }
 
-void FillRound(ID2D1RenderTarget* rt, const D2D1_RECT_F& rc, float radius,
-               uint32_t rgb, float alpha = 1.0f) {
-  if (!rt) return;
-  ID2D1SolidColorBrush* br = nullptr;
-  if (SUCCEEDED(rt->CreateSolidColorBrush(RgbColor(rgb, alpha), &br)) && br) {
-    rt->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), br);
-    br->Release();
-  }
+void FillRound(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const D2D1_RECT_F& rc,
+               float radius, uint32_t rgb, float alpha = 1.0f) {
+  if (!rt || !br) return;
+  br->SetColor(RgbColor(rgb, alpha));
+  rt->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), br);
 }
 
-void StrokeRound(ID2D1RenderTarget* rt, const D2D1_RECT_F& rc, float radius,
-                 uint32_t rgb, float alpha = 1.0f, float width = 1.0f) {
-  if (!rt) return;
-  ID2D1SolidColorBrush* br = nullptr;
-  if (SUCCEEDED(rt->CreateSolidColorBrush(RgbColor(rgb, alpha), &br)) && br) {
-    rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), br, width);
-    br->Release();
-  }
+void StrokeRound(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const D2D1_RECT_F& rc,
+                 float radius, uint32_t rgb, float alpha = 1.0f, float width = 1.0f) {
+  if (!rt || !br) return;
+  br->SetColor(RgbColor(rgb, alpha));
+  rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), br, width);
 }
 
-void DrawText(ID2D1RenderTarget* rt, IDWriteFactory* dw_factory, IDWriteTextFormat* fmt,
-              const std::wstring& s, const D2D1_RECT_F& rc, uint32_t rgb, float alpha = 1.0f,
+void DrawText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, IDWriteFactory* dw_factory,
+              IDWriteTextFormat* fmt, const std::wstring& s, const D2D1_RECT_F& rc,
+              uint32_t rgb, float alpha = 1.0f,
               DWRITE_TEXT_ALIGNMENT ha = DWRITE_TEXT_ALIGNMENT_LEADING,
               DWRITE_PARAGRAPH_ALIGNMENT va = DWRITE_PARAGRAPH_ALIGNMENT_NEAR) {
-  if (!rt || !dw_factory || !fmt || s.empty()) return;
+  if (!rt || !br || !dw_factory || !fmt || s.empty()) return;
   const float w = std::max(1.0f, rc.right - rc.left);
   const float h = std::max(1.0f, rc.bottom - rc.top);
   IDWriteTextLayout* layout = nullptr;
@@ -64,14 +59,29 @@ void DrawText(ID2D1RenderTarget* rt, IDWriteFactory* dw_factory, IDWriteTextForm
   if (SUCCEEDED(dw_factory->CreateEllipsisTrimmingSign(fmt, &ellipsis)) && ellipsis) {
     layout->SetTrimming(&trim, ellipsis);
   }
-  ID2D1SolidColorBrush* br = nullptr;
-  if (SUCCEEDED(rt->CreateSolidColorBrush(RgbColor(rgb, alpha), &br)) && br) {
-    rt->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout, br,
-                       D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-    br->Release();
-  }
+  br->SetColor(RgbColor(rgb, alpha));
+  rt->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout, br,
+                     D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
   if (ellipsis) ellipsis->Release();
   layout->Release();
+}
+
+std::wstring FlattenSingleLine(const std::wstring& s) {
+  std::wstring out;
+  out.reserve(std::min<size_t>(s.size(), 160));
+  bool prev_space = false;
+  for (wchar_t ch : s) {
+    if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
+    if (ch == L' ') {
+      if (out.empty() || prev_space) continue;
+      prev_space = true;
+    } else {
+      prev_space = false;
+    }
+    out.push_back(ch);
+    if (out.size() >= 160) break;
+  }
+  return out;
 }
 
 }  // namespace
@@ -159,6 +169,10 @@ void ToolPanelWindow::Destroy() {
 }
 
 void ToolPanelWindow::DiscardRenderTarget() {
+  if (solid_brush_) {
+    solid_brush_->Release();
+    solid_brush_ = nullptr;
+  }
   if (rt_) {
     rt_->Release();
     rt_ = nullptr;
@@ -180,6 +194,7 @@ bool ToolPanelWindow::EnsureRenderTarget() {
     return false;
   }
   rt_->SetDpi(static_cast<float>(dpi_), static_cast<float>(dpi_));
+  rt_->CreateSolidColorBrush(RgbColor(0x000000, 1.0f), &solid_brush_);
   return true;
 }
 
@@ -341,18 +356,17 @@ void ToolPanelWindow::DrawGlyphCell(const std::wstring& text, IDWriteTextFormat*
   if (SUCCEEDED(dw_factory_->CreateEllipsisTrimmingSign(fmt, &ellipsis)) && ellipsis) {
     layout->SetTrimming(&trim, ellipsis);
   }
-  ID2D1SolidColorBrush* br = nullptr;
-  if (SUCCEEDED(rt_->CreateSolidColorBrush(RgbColor(rgb, 1.0f), &br)) && br) {
-    rt_->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout, br,
-                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-    br->Release();
+  if (solid_brush_) {
+    solid_brush_->SetColor(RgbColor(rgb, 1.0f));
+    rt_->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout, solid_brush_,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
   }
   if (ellipsis) ellipsis->Release();
   layout->Release();
 }
 
 void ToolPanelWindow::Paint() {
-  if (!EnsureRenderTarget()) return;
+  if (!EnsureRenderTarget() || !solid_brush_) return;
   rt_->BeginDraw();
   rt_->Clear(RgbColor(palette_.bg, 1.0f));
   if (mode_ == ToolPanelMode::kSymbols) {
@@ -364,23 +378,22 @@ void ToolPanelWindow::Paint() {
 }
 
 void ToolPanelWindow::PaintSymbols() {
-  // Category pills.
+  // Category pills (clipped strictly to window width).
   const auto tab_rects = SymbolTabRects();
+  rt_->PushAxisAlignedClip(D2D1::RectF(10.0f, 8.0f, kSymW - 10.0f, 40.0f),
+                           D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   for (size_t i = 0; i < tab_rects.size(); ++i) {
     const bool active = (static_cast<int>(i) == sym_cat_);
     const auto& r = tab_rects[i];
-    if (active) {
-      FillRound(rt_, r, 8.0f, palette_.accent, 1.0f);
-    } else {
-      FillRound(rt_, r, 8.0f, palette_.tab_bg, 1.0f);
-    }
-    DrawText(rt_, dw_factory_, active ? fmt_body_bold_ : fmt_body_, symbols_[i].title, r,
-             active ? palette_.selected_text : palette_.text, 1.0f,
+    FillRound(rt_, solid_brush_, r, 8.0f, active ? palette_.accent : palette_.tab_bg, 1.0f);
+    DrawText(rt_, solid_brush_, dw_factory_, active ? fmt_body_bold_ : fmt_body_,
+             symbols_[i].title, r, active ? palette_.selected_text : palette_.text, 1.0f,
              DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
   }
+  rt_->PopAxisAlignedClip();
 
   if (symbols_.empty() || symbols_[sym_cat_].items.empty()) {
-    DrawText(rt_, dw_factory_, fmt_body_, L"暂无符号分类",
+    DrawText(rt_, solid_brush_, dw_factory_, fmt_body_, L"暂无符号分类",
              D2D1::RectF(20.0f, 80.0f, kSymW - 20.0f, 140.0f), palette_.comment_text, 1.0f,
              DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     return;
@@ -407,7 +420,7 @@ void ToolPanelWindow::PaintSymbols() {
       const float cx = 12.0f + static_cast<float>(col) * (cell_w + 6.0f);
       const float cy = grid_top + static_cast<float>(row) * 50.0f;
       const D2D1_RECT_F cell = D2D1::RectF(cx, cy, cx + cell_w, cy + 44.0f);
-      FillRound(rt_, cell, 8.0f, palette_.tab_bg, 0.9f);
+      FillRound(rt_, solid_brush_, cell, 8.0f, palette_.tab_bg, 0.9f);
       const auto& text = items[idx].text;
       const bool small_font = text.size() >= 4;
       DrawGlyphCell(text, small_font ? fmt_symbol_small_ : fmt_symbol_,
@@ -420,24 +433,24 @@ void ToolPanelWindow::PaintSymbols() {
   if (max_scroll > 0) {
     const float track_x = kSymW - 8.0f;
     const float track_h = grid_bottom - grid_top;
-    FillRound(rt_, D2D1::RectF(track_x, grid_top, track_x + 3.0f, grid_bottom), 1.5f,
-              palette_.border, 0.6f);
+    FillRound(rt_, solid_brush_, D2D1::RectF(track_x, grid_top, track_x + 3.0f, grid_bottom),
+              1.5f, palette_.border, 0.6f);
     const float thumb_h = std::max(28.0f, track_h * static_cast<float>(visible_rows) /
                                               static_cast<float>(total_rows));
     const float thumb_y = grid_top + (track_h - thumb_h) *
                                           (static_cast<float>(scroll_row_) /
                                            static_cast<float>(max_scroll));
-    FillRound(rt_, D2D1::RectF(track_x, thumb_y, track_x + 3.0f, thumb_y + thumb_h), 1.5f,
-              palette_.accent, 0.8f);
+    FillRound(rt_, solid_brush_, D2D1::RectF(track_x, thumb_y, track_x + 3.0f, thumb_y + thumb_h),
+              1.5f, palette_.accent, 0.8f);
   }
 }
 
 void ToolPanelWindow::PaintClipboard() {
-  DrawText(rt_, dw_factory_, fmt_small_,
+  DrawText(rt_, solid_brush_, dw_factory_, fmt_small_,
            L"单击条目上屏 · ★ 置顶 · × 删除 · ↑↓ / Enter · P / Del · Esc 关闭",
            D2D1::RectF(12.0f, 10.0f, kClipW - 12.0f, 28.0f), palette_.comment_text, 1.0f);
   if (clipboard_.empty()) {
-    DrawText(rt_, dw_factory_, fmt_body_, L"暂无剪贴板历史",
+    DrawText(rt_, solid_brush_, dw_factory_, fmt_body_, L"暂无剪贴板历史",
              D2D1::RectF(20.0f, 100.0f, kClipW - 20.0f, 160.0f), palette_.comment_text, 1.0f,
              DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     return;
@@ -455,12 +468,12 @@ void ToolPanelWindow::PaintClipboard() {
     const float ry = kClipListTop + static_cast<float>(row) * (kClipRowH + kClipRowGap);
     const D2D1_RECT_F rc = D2D1::RectF(row_x, ry, row_x + row_w, ry + kClipRowH);
     if (idx == clip_sel_) {
-      FillRound(rt_, rc, 8.0f, palette_.accent, 0.14f);
-      StrokeRound(rt_, rc, 8.0f, palette_.accent, 0.55f, 1.0f);
+      FillRound(rt_, solid_brush_, rc, 8.0f, palette_.accent, 0.14f);
+      StrokeRound(rt_, solid_brush_, rc, 8.0f, palette_.accent, 0.55f, 1.0f);
     } else {
-      FillRound(rt_, rc, 8.0f, palette_.tab_bg, 0.9f);
+      FillRound(rt_, solid_brush_, rc, 8.0f, palette_.tab_bg, 0.9f);
     }
-    DrawText(rt_, dw_factory_, fmt_body_, entry.text,
+    DrawText(rt_, solid_brush_, dw_factory_, fmt_body_, FlattenSingleLine(entry.text),
              D2D1::RectF(rc.left + 12.0f, rc.top, rc.right - 82.0f, rc.bottom),
              palette_.text, 1.0f, DWRITE_TEXT_ALIGNMENT_LEADING,
              DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -468,13 +481,13 @@ void ToolPanelWindow::PaintClipboard() {
         D2D1::RectF(rc.right - 74.0f, ry + 6.0f, rc.right - 46.0f, ry + 32.0f);
     const D2D1_RECT_F del_rc =
         D2D1::RectF(rc.right - 40.0f, ry + 6.0f, rc.right - 12.0f, ry + 32.0f);
-    FillRound(rt_, pin_rc, 6.0f, palette_.hover_bg, 0.65f);
-    FillRound(rt_, del_rc, 6.0f, palette_.border, 0.35f);
-    DrawText(rt_, dw_factory_, fmt_body_bold_, entry.pinned ? L"★" : L"☆", pin_rc,
+    FillRound(rt_, solid_brush_, pin_rc, 6.0f, palette_.hover_bg, 0.65f);
+    FillRound(rt_, solid_brush_, del_rc, 6.0f, palette_.border, 0.35f);
+    DrawText(rt_, solid_brush_, dw_factory_, fmt_body_bold_, entry.pinned ? L"★" : L"☆", pin_rc,
              entry.pinned ? palette_.accent : palette_.comment_text, 1.0f,
              DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    DrawText(rt_, dw_factory_, fmt_body_bold_, L"×", del_rc, palette_.comment_text, 1.0f,
-             DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    DrawText(rt_, solid_brush_, dw_factory_, fmt_body_bold_, L"×", del_rc, palette_.comment_text,
+             1.0f, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
   }
   const int max_scroll =
       std::max(0, static_cast<int>(clipboard_.size()) - visible_rows);
@@ -482,7 +495,7 @@ void ToolPanelWindow::PaintClipboard() {
     const float track_x = kClipW - 7.0f;
     const float track_top = kClipListTop;
     const float track_h = kClipH - kClipListTop - 10.0f;
-    FillRound(rt_, D2D1::RectF(track_x, track_top, track_x + 3.0f, track_top + track_h),
+    FillRound(rt_, solid_brush_, D2D1::RectF(track_x, track_top, track_x + 3.0f, track_top + track_h),
               1.5f, palette_.border, 0.6f);
     const float thumb_h =
         std::max(26.0f, track_h * static_cast<float>(visible_rows) /
@@ -490,8 +503,8 @@ void ToolPanelWindow::PaintClipboard() {
     const float thumb_y =
         track_top + (track_h - thumb_h) *
                         (static_cast<float>(clip_scroll_) / static_cast<float>(max_scroll));
-    FillRound(rt_, D2D1::RectF(track_x, thumb_y, track_x + 3.0f, thumb_y + thumb_h), 1.5f,
-              palette_.accent, 0.8f);
+    FillRound(rt_, solid_brush_, D2D1::RectF(track_x, thumb_y, track_x + 3.0f, thumb_y + thumb_h),
+              1.5f, palette_.accent, 0.8f);
   }
 }
 

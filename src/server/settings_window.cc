@@ -57,11 +57,7 @@ enum ControlId : int {
   kCtrlModeDark = 1302,
   kCtrlRefreshThemes = 1310,
   kCtrlOpenThemesDir = 1311,
-  kCtrlThemeBase = 1400,
 
-  kCtrlSchemaRowBase = 1500,
-  kCtrlSchemaUseBase = 1510,
-  kCtrlSchemaSwitchBase = 1520,
   kCtrlRefreshSchemas = 1530,
   kCtrlBack = 1531,
   kCtrlDetailEnable = 1540,
@@ -82,10 +78,18 @@ enum ControlId : int {
 
   kCtrlPopupBackdrop = 1800,
   kCtrlPopupClose = 1801,
+
+  // Dynamic ranges: kept strictly non-overlapping (each range holds up to 200 items).
+  kCtrlSchemaRowBase = 2000,
+  kCtrlSchemaUseBase = 2200,
+  kCtrlSchemaSwitchBase = 2400,
+  kCtrlThemeBase = 2600,
 };
 
 constexpr UINT kWmOnboardingUpdate = WM_APP + 20;
 constexpr UINT kWmOnboardingDone = WM_APP + 21;
+constexpr UINT kWmExternalRefresh = WM_APP + 22;
+constexpr UINT kWmDeployDone = WM_APP + 23;
 
 D2D1_COLOR_F RgbColor(uint32_t rgb, float alpha = 1.0f) {
   return D2D1::ColorF(
@@ -336,32 +340,102 @@ void SettingsWindow::Close() {
 }
 
 void SettingsWindow::RefreshFromConfig() {
-  if (!dirty_) ReloadFromCallbacks();
+  ReloadFromCallbacks();
   if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void SettingsWindow::ReloadFromCallbacks() {
+void SettingsWindow::PostRefresh() {
+  if (hwnd_ && ::IsWindow(hwnd_)) {
+    ::PostMessageW(hwnd_, kWmExternalRefresh, 0, 0);
+  }
+}
+
+void SettingsWindow::ReloadFromCallbacks(bool reload_meta) {
   if (cb_.get_config) cfg_ = cb_.get_config();
-  SyncSchemasFromCallbacks();
+  SyncSchemasFromCallbacks(reload_meta);
+  RefreshCachedResources();
   if (!detail_schema_id_.empty()) {
-    const std::string path =
-        UserDirUtf8(cb_) + "/schemas/" + detail_schema_id_ + ".toml";
-    detail_meta_ = LoadSchemaMeta(path);
+    auto it = schema_metas_.find(detail_schema_id_);
+    if (it != schema_metas_.end()) {
+      detail_meta_ = it->second;
+    } else {
+      const std::string path =
+          UserDirUtf8(cb_) + "/schemas/" + detail_schema_id_ + ".toml";
+      detail_meta_ = LoadSchemaMeta(path);
+    }
   }
   if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void SettingsWindow::SyncSchemasFromCallbacks() {
+void SettingsWindow::RefreshCachedResources() {
+  cached_sys_dark_ = IsWindowsDarkMode();
+  cached_tsf_ok_ = IsTsfRegistered();
+  const std::string user_dir = UserDirUtf8(cb_);
+  std::error_code ec;
+  cached_schemas_ok_ =
+      std::filesystem::is_regular_file(std::filesystem::path(user_dir) / "schemas" / "hakka.toml", ec) &&
+      std::filesystem::is_regular_file(std::filesystem::path(user_dir) / "schemas" / "rime_ice.toml", ec);
+  for (int i = 0; i < 2; ++i) {
+    const std::filesystem::path mp =
+        std::filesystem::path(user_dir) / "models" / kPublicModels[i].filename;
+    cached_model_ok_[i] = std::filesystem::is_regular_file(mp, ec);
+    cached_model_sz_[i] = cached_model_ok_[i] ? std::filesystem::file_size(mp, ec) : 0;
+  }
+  cached_model_paths_ = ListModelPaths(user_dir);
+}
+
+void SettingsWindow::SyncSchemasFromCallbacks(bool reload_meta) {
   if (!cb_.list_schemas) return;
   schemas_ = cb_.list_schemas();
+  const std::string user_dir = UserDirUtf8(cb_);
+  if (reload_meta) schema_metas_.clear();
   for (auto& s : schemas_) {
     s.enabled = HasEnabled(cfg_, s.id);
     s.active = (cfg_.active_schema == s.id);
+    if (reload_meta || schema_metas_.find(s.id) == schema_metas_.end()) {
+      schema_metas_[s.id] = LoadSchemaMeta(user_dir + "/schemas/" + s.id + ".toml");
+    }
   }
+  // Keep a stable order (supported first, then alphabetical by id) so toggling
+  // enable/disable or switching active schema never makes rows jump under the cursor.
+  std::sort(schemas_.begin(), schemas_.end(), [](const SchemaListEntry& a, const SchemaListEntry& b) {
+    if ((a.support_level == 0) != (b.support_level == 0)) {
+      return (a.support_level != 0) > (b.support_level != 0);
+    }
+    return a.id < b.id;
+  });
+}
+
+void SettingsWindow::StartDeployAsync(bool full, const std::wstring& done_toast) {
+  if (!cb_.trigger_deploy) {
+    ReloadFromCallbacks(true);
+    if (!done_toast.empty()) SetToast(done_toast);
+    return;
+  }
+  if (deploy_busy_.exchange(true)) return;
+  {
+    std::lock_guard<std::mutex> lk(ob_mu_);
+    deploy_done_toast_ = done_toast;
+  }
+  SetToast(full ? L"正在重新部署词典…" : L"正在刷新方案…");
+  HWND target_hwnd = hwnd_;
+  auto deploy_fn = cb_.trigger_deploy;
+  std::thread([this, full, target_hwnd, deploy_fn = std::move(deploy_fn)]() {
+    deploy_fn(full);
+    deploy_busy_.store(false);
+    if (target_hwnd && ::IsWindow(target_hwnd)) {
+      ::PostMessageW(target_hwnd, kWmDeployDone, 0, 0);
+    }
+  }).detach();
 }
 
 void SettingsWindow::ApplyConfigChange() {
-  dirty_ = true;
+  if (cb_.apply_config) {
+    cb_.apply_config(cfg_);
+    dirty_ = false;
+  } else {
+    dirty_ = true;
+  }
   if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -406,11 +480,16 @@ bool SettingsWindow::EnsureRenderTarget() {
     return false;
   }
   rt_->SetDpi(static_cast<float>(dpi_), static_cast<float>(dpi_));
+  rt_->CreateSolidColorBrush(RgbColor(0x000000, 1.0f), &solid_brush_);
   LoadBrandIcon();
   return true;
 }
 
 void SettingsWindow::DiscardRenderTarget() {
+  if (solid_brush_) {
+    solid_brush_->Release();
+    solid_brush_ = nullptr;
+  }
   if (brand_icon_) {
     brand_icon_->Release();
     brand_icon_ = nullptr;
@@ -491,12 +570,9 @@ int SettingsWindow::HitTest(float dip_x, float dip_y) const {
 
 void SettingsWindow::FillRound(float x, float y, float w, float h, float radius,
                                uint32_t rgb, float alpha) {
-  if (!rt_ || w <= 0.0f || h <= 0.0f) return;
-  ID2D1SolidColorBrush* br = nullptr;
-  if (SUCCEEDED(rt_->CreateSolidColorBrush(RgbColor(rgb, alpha), &br)) && br) {
-    rt_->FillRoundedRectangle(RoundRect(x, y, w, h, radius), br);
-    br->Release();
-  }
+  if (!rt_ || !solid_brush_ || w <= 0.0f || h <= 0.0f) return;
+  solid_brush_->SetColor(RgbColor(rgb, alpha));
+  rt_->FillRoundedRectangle(RoundRect(x, y, w, h, radius), solid_brush_);
 }
 
 void SettingsWindow::FillGradientRound(float x, float y, float w, float h, float radius,
@@ -560,12 +636,9 @@ void SettingsWindow::DrawBannerArt(float x, float y, float w, float h, int kind)
 
 void SettingsWindow::StrokeRound(float x, float y, float w, float h, float radius,
                                  uint32_t rgb, float width, float alpha) {
-  if (!rt_ || w <= 0.0f || h <= 0.0f) return;
-  ID2D1SolidColorBrush* br = nullptr;
-  if (SUCCEEDED(rt_->CreateSolidColorBrush(RgbColor(rgb, alpha), &br)) && br) {
-    rt_->DrawRoundedRectangle(RoundRect(x, y, w, h, radius), br, width);
-    br->Release();
-  }
+  if (!rt_ || !solid_brush_ || w <= 0.0f || h <= 0.0f) return;
+  solid_brush_->SetColor(RgbColor(rgb, alpha));
+  rt_->DrawRoundedRectangle(RoundRect(x, y, w, h, radius), solid_brush_, width);
 }
 
 void SettingsWindow::DrawCard(float x, float y, float w, float h) {
@@ -591,12 +664,11 @@ void SettingsWindow::DrawText(const std::wstring& text, float x, float y, float 
   if (SUCCEEDED(dw_factory_->CreateEllipsisTrimmingSign(fmt, &ellipsis)) && ellipsis) {
     layout->SetTrimming(&trimming, ellipsis);
   }
-  ID2D1SolidColorBrush* br = nullptr;
-  if (SUCCEEDED(rt_->CreateSolidColorBrush(RgbColor(rgb, alpha), &br)) && br) {
+  if (solid_brush_) {
+    solid_brush_->SetColor(RgbColor(rgb, alpha));
     rt_->DrawTextLayout(
-        D2D1::Point2F(x, y), layout, br,
+        D2D1::Point2F(x, y), layout, solid_brush_,
         D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-    br->Release();
   }
   if (ellipsis) ellipsis->Release();
   layout->Release();
@@ -623,12 +695,9 @@ void SettingsWindow::DrawToggle(float x, float y, bool on) {
   FillRound(x, y, w, h, 12.0f, on ? c_accent_ : c_toggle_off_, 1.0f);
   const float cx = on ? (x + w - 12.0f) : (x + 12.0f);
   const float cy = y + h / 2.0f;
-  if (rt_) {
-    ID2D1SolidColorBrush* br = nullptr;
-    if (SUCCEEDED(rt_->CreateSolidColorBrush(RgbColor(0xFFFFFF, 1.0f), &br)) && br) {
-      rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 8.5f, 8.5f), br);
-      br->Release();
-    }
+  if (rt_ && solid_brush_) {
+    solid_brush_->SetColor(RgbColor(0xFFFFFF, 1.0f));
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 8.5f, 8.5f), solid_brush_);
   }
 }
 
@@ -864,9 +933,8 @@ void SettingsWindow::PaintGeneralPage() {
   DrawText(L"本地资源", x + 4.0f, y, 200.0f, 22.0f, fmt_section_, c_text_);
   y += 28.0f;
   DrawCard(x, y, w, 92.0f);
-  const std::string user_dir = UserDirUtf8(cb_);
   const int schema_count = static_cast<int>(schemas_.size());
-  const int model_count = static_cast<int>(ListModelPaths(user_dir).size());
+  const int model_count = static_cast<int>(cached_model_paths_.size());
   const float tile_w = (w - 32.0f - 20.0f) / 3.0f;
   const float tile_gap = 10.0f;
   auto inventory_item = [&](float ix, const wchar_t* title, const std::wstring& value, int hit_id) {
@@ -933,8 +1001,8 @@ void SettingsWindow::PaintSchemasPage() {
   const float row_h = 54.0f;
   const float gap = 1.0f;
   const float total_h = static_cast<float>(schemas_.size()) * (row_h + gap);
-  const float max_scroll = std::max(0.0f, total_h - vh);
-  schema_scroll_ = std::clamp(schema_scroll_, 0.0f, max_scroll);
+  schema_max_scroll_ = std::max(0.0f, total_h - vh);
+  schema_scroll_ = std::clamp(schema_scroll_, 0.0f, schema_max_scroll_);
 
   static const uint32_t kSchemaColors[5] = {0x007AFFu, 0x2E9E6Bu, 0x8B5CF6u, 0xE05A47u, 0xD97706u};
   rt_->PushAxisAlignedClip(D2D1::RectF(vx, vy, vx + vw, vy + vh), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -950,9 +1018,10 @@ void SettingsWindow::PaintSchemasPage() {
     if (hovered_id_ == row_id || hovered_id_ == use_id || hovered_id_ == sw_id) {
       FillRound(vx + 2.0f, ry + 2.0f, vw - 4.0f, row_h - 4.0f, 8.0f, c_hover_, 0.65f);
     }
-    const std::string path = UserDirUtf8(cb_) + "/schemas/" + s.id + ".toml";
-    SchemaMeta meta = LoadSchemaMeta(path);
-    std::wstring subtitle = !meta.kind_label.empty() ? meta.kind_label : Utf8ToWide(s.id);
+    auto meta_it = schema_metas_.find(s.id);
+    const std::wstring kind_label =
+        (meta_it != schema_metas_.end()) ? meta_it->second.kind_label : std::wstring();
+    std::wstring subtitle = !kind_label.empty() ? kind_label : Utf8ToWide(s.id);
     if (unsupported) subtitle += L" · 桌面端不支持";
     else if (s.support_level == 1) subtitle += L" · 兼容性受限";
 
@@ -989,6 +1058,13 @@ void SettingsWindow::PaintSchemasPage() {
     }
   }
   rt_->PopAxisAlignedClip();
+  if (schema_max_scroll_ > 0.0f) {
+    const float tx = x + w + 6.0f;
+    FillRound(tx, vy, 4.0f, vh, 2.0f, c_border_, 0.5f);
+    const float th = std::max(28.0f, vh * vh / (vh + schema_max_scroll_));
+    const float ty = vy + (vh - th) * (schema_scroll_ / schema_max_scroll_);
+    FillRound(tx, ty, 4.0f, th, 2.0f, c_accent_, 0.75f);
+  }
 }
 
 void SettingsWindow::PaintSchemaDetailPage() {
@@ -1483,7 +1559,8 @@ void SettingsWindow::StartTsfRegister() {
       ::WaitForSingleObject(sei.hProcess, 8000);
       ::CloseHandle(sei.hProcess);
     }
-    SetToast(IsTsfRegistered() ? L"TSF 输入法服务已注册" : L"TSF 注册未完成");
+    cached_tsf_ok_ = IsTsfRegistered();
+    SetToast(cached_tsf_ok_ ? L"TSF 输入法服务已注册" : L"TSF 注册未完成");
     if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
   } else {
     SetToast(L"已取消管理员授权");
@@ -1606,19 +1683,10 @@ void SettingsWindow::PaintResourcesPage() {
   PaintPageHeader(L"引导", L"");
 
   const std::string user_dir = UserDirUtf8(cb_);
-  std::error_code ec;
-  const bool schemas_ok =
-      std::filesystem::is_regular_file(std::filesystem::path(user_dir) / "schemas" / "hakka.toml", ec) &&
-      std::filesystem::is_regular_file(std::filesystem::path(user_dir) / "schemas" / "rime_ice.toml", ec);
-  const bool tsf_ok = IsTsfRegistered();
-  bool model_ok[2] = {};
-  uintmax_t model_sz[2] = {};
-  for (int i = 0; i < 2; ++i) {
-    const std::filesystem::path mp =
-        std::filesystem::path(user_dir) / "models" / kPublicModels[i].filename;
-    model_ok[i] = std::filesystem::is_regular_file(mp, ec);
-    if (model_ok[i]) model_sz[i] = std::filesystem::file_size(mp, ec);
-  }
+  const bool schemas_ok = cached_schemas_ok_;
+  const bool tsf_ok = cached_tsf_ok_;
+  const bool* model_ok = cached_model_ok_;
+  const uintmax_t* model_sz = cached_model_sz_;
   const int done_steps = (schemas_ok ? 1 : 0) + (tsf_ok ? 1 : 0) +
                          (model_ok[0] ? 1 : 0) + (model_ok[1] ? 1 : 0);
   const bool busy = ob_busy_.load();
@@ -1812,7 +1880,7 @@ void SettingsWindow::PaintResourcePopup() {
       ly += 30.0f;
     }
   } else {
-    const auto models = ListModelPaths(user_dir);
+    const auto& models = cached_model_paths_;
     if (models.empty()) {
       DrawText(L"暂无模型文件", px + 24.0f, ly, pw - 48.0f, 22.0f, fmt_small_, c_text2_);
     } else {
@@ -1831,11 +1899,24 @@ void SettingsWindow::PaintResourcePopup() {
 
 void SettingsWindow::PaintToast() {
   if (toast_text_.empty() || ::GetTickCount64() >= toast_until_) return;
-  const float tw = 260.0f;
+  float measured = 220.0f;
+  if (dw_factory_ && fmt_small_) {
+    IDWriteTextLayout* layout = nullptr;
+    if (SUCCEEDED(dw_factory_->CreateTextLayout(toast_text_.c_str(),
+                                                static_cast<UINT32>(toast_text_.size()),
+                                                fmt_small_, 480.0f, 36.0f, &layout)) &&
+        layout) {
+      DWRITE_TEXT_METRICS m{};
+      layout->GetMetrics(&m);
+      measured = std::ceil(m.widthIncludingTrailingWhitespace);
+      layout->Release();
+    }
+  }
+  const float tw = std::clamp(measured + 40.0f, 180.0f, 440.0f);
   const float tx = kContentX + (kContentW - tw) / 2.0f;
   const float ty = kContentBottom - 44.0f;
   FillRound(tx, ty, tw, 36.0f, 18.0f, c_accent_, 0.95f);
-  DrawText(toast_text_, tx, ty, tw, 36.0f, fmt_small_, 0xFFFFFFu,
+  DrawText(toast_text_, tx + 16.0f, ty, tw - 32.0f, 36.0f, fmt_small_, 0xFFFFFFu,
            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 }
 
@@ -1844,7 +1925,7 @@ void SettingsWindow::Paint() {
 
   app_pal_ = ResolveThemePalette(cfg_.color_scheme, cfg_.color_mode);
   dark_ui_ = (cfg_.color_mode == "dark") ||
-             (cfg_.color_mode == "auto" && IsWindowsDarkMode());
+             (cfg_.color_mode == "auto" && cached_sys_dark_);
   if (dark_ui_) {
     c_bg_ = 0x1E1E22;
     c_sidebar_ = 0x18181B;
@@ -2019,45 +2100,62 @@ void SettingsWindow::OnClick(int id) {
   }
 
   if (id == kCtrlRefreshSchemas) {
-    SyncSchemasFromCallbacks();
-    SetToast(L"方案列表已刷新");
+    StartDeployAsync(false, L"方案列表已刷新");
     return;
   }
   if (id == kCtrlBack) {
     detail_schema_id_.clear();
     detail_scroll_ = 0.0f;
-    ReloadFromCallbacks();
-    return;
-  }
-  if (id == kCtrlDetailUse && !detail_schema_id_.empty()) {
-    if (cb_.select_active_schema) cb_.select_active_schema(detail_schema_id_);
-    cfg_.active_schema = detail_schema_id_;
-    SyncSchemasFromCallbacks();
+    SyncSchemasFromCallbacks(false);
     if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
     return;
   }
-  if (id >= kCtrlSchemaRowBase && id < kCtrlSchemaRowBase + 100) {
+  if (id == kCtrlDetailUse && !detail_schema_id_.empty()) {
+    if (!HasEnabled(cfg_, detail_schema_id_)) {
+      SetEnabled(cfg_, detail_schema_id_, true);
+    }
+    cfg_.active_schema = detail_schema_id_;
+    ApplyConfigChange();
+    if (cb_.select_active_schema) cb_.select_active_schema(detail_schema_id_);
+    for (auto& s : schemas_) {
+      s.enabled = HasEnabled(cfg_, s.id);
+      s.active = (cfg_.active_schema == s.id);
+    }
+    SetToast(L"已切换当前方案");
+    if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
+    return;
+  }
+  if (id >= kCtrlSchemaRowBase && id < kCtrlSchemaRowBase + 200) {
     const int idx = id - kCtrlSchemaRowBase;
     if (idx >= 0 && idx < static_cast<int>(schemas_.size())) {
       ShowSchemaDetail(schemas_[idx].id);
     }
     return;
   }
-  if (id >= kCtrlSchemaUseBase && id < kCtrlSchemaUseBase + 100) {
+  if (id >= kCtrlSchemaUseBase && id < kCtrlSchemaUseBase + 200) {
     const int idx = id - kCtrlSchemaUseBase;
     if (idx >= 0 && idx < static_cast<int>(schemas_.size())) {
       const std::string sid = schemas_[idx].id;
-      if (cb_.select_active_schema) cb_.select_active_schema(sid);
+      const std::wstring sname = schemas_[idx].name;
+      if (schemas_[idx].support_level == 0) return;
+      if (!HasEnabled(cfg_, sid)) SetEnabled(cfg_, sid, true);
       cfg_.active_schema = sid;
-      SyncSchemasFromCallbacks();
+      ApplyConfigChange();
+      if (cb_.select_active_schema) cb_.select_active_schema(sid);
+      for (auto& s : schemas_) {
+        s.enabled = HasEnabled(cfg_, s.id);
+        s.active = (cfg_.active_schema == s.id);
+      }
+      SetToast(L"已切换至 " + sname);
       if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
     }
     return;
   }
-  if (id >= kCtrlSchemaSwitchBase && id < kCtrlSchemaSwitchBase + 100) {
+  if (id >= kCtrlSchemaSwitchBase && id < kCtrlSchemaSwitchBase + 200) {
     const int idx = id - kCtrlSchemaSwitchBase;
     if (idx >= 0 && idx < static_cast<int>(schemas_.size())) {
       const std::string sid = schemas_[idx].id;
+      const std::wstring sname = schemas_[idx].name;
       if (schemas_[idx].support_level == 0) return;
       const bool enable = !HasEnabled(cfg_, sid);
       if (!enable && cfg_.enabled_schemas.size() <= 1) {
@@ -2065,14 +2163,16 @@ void SettingsWindow::OnClick(int id) {
         return;
       }
       SetEnabled(cfg_, sid, enable);
-      if (enable && std::find(cfg_.enabled_schemas.begin(), cfg_.enabled_schemas.end(), sid) != cfg_.enabled_schemas.end()) {
-        // keep order
-      }
       if (!enable && cfg_.active_schema == sid && !cfg_.enabled_schemas.empty()) {
         cfg_.active_schema = cfg_.enabled_schemas.front();
       }
-      SyncSchemasFromCallbacks();
       ApplyConfigChange();
+      for (auto& s : schemas_) {
+        s.enabled = HasEnabled(cfg_, s.id);
+        s.active = (cfg_.active_schema == s.id);
+      }
+      SetToast(enable ? (L"已启用 " + sname) : (L"已停用 " + sname));
+      if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
     }
     return;
   }
@@ -2089,7 +2189,10 @@ void SettingsWindow::OnClick(int id) {
       if (!enable && cfg_.active_schema == sid && !cfg_.enabled_schemas.empty()) {
         cfg_.active_schema = cfg_.enabled_schemas.front();
       }
-      SyncSchemasFromCallbacks();
+      for (auto& s : schemas_) {
+        s.enabled = HasEnabled(cfg_, s.id);
+        s.active = (cfg_.active_schema == s.id);
+      }
       ApplyConfigChange();
       return;
     }
@@ -2226,10 +2329,8 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
           detail_scroll_ = std::clamp(detail_scroll_ - static_cast<float>(delta) * 60.0f,
                                       0.0f, detail_max_scroll_);
         } else {
-          const float vh = std::max(100.0f, kContentBottom - (220.0f + 64.0f) - 8.0f);
-          const float total_h = static_cast<float>(schemas_.size()) * 55.0f;
           schema_scroll_ = std::clamp(schema_scroll_ - static_cast<float>(delta) * 55.0f,
-                                      0.0f, std::max(0.0f, total_h - vh));
+                                      0.0f, schema_max_scroll_);
         }
         ::InvalidateRect(hwnd_, nullptr, FALSE);
       } else if (cur_page_ == 3 && theme_max_scroll_ > 0.0f) {
@@ -2257,6 +2358,25 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case kWmOnboardingUpdate:
       ::InvalidateRect(hwnd_, nullptr, FALSE);
       return 0;
+    case kWmExternalRefresh:
+      ReloadFromCallbacks(false);
+      return 0;
+    case kWmDeployDone: {
+      std::wstring toast;
+      {
+        std::lock_guard<std::mutex> lk(ob_mu_);
+        toast = deploy_done_toast_;
+        deploy_done_toast_.clear();
+      }
+      dirty_ = false;
+      ReloadFromCallbacks(true);
+      if (!toast.empty()) SetToast(toast);
+      return 0;
+    }
+    case WM_SETTINGCHANGE:
+      cached_sys_dark_ = IsWindowsDarkMode();
+      ::InvalidateRect(hwnd_, nullptr, FALSE);
+      return 0;
     case kWmOnboardingDone: {
       std::wstring toast;
       bool need_deploy = false;
@@ -2265,11 +2385,14 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         toast = ob_done_toast_;
         need_deploy = ob_done_need_deploy_;
       }
-      if (need_deploy && cb_.trigger_deploy) cb_.trigger_deploy();
-      dirty_ = false;
-      ReloadFromCallbacks();
-      if (!toast.empty()) SetToast(toast);
-      ::InvalidateRect(hwnd_, nullptr, FALSE);
+      if (need_deploy) {
+        StartDeployAsync(false, toast);
+      } else {
+        dirty_ = false;
+        ReloadFromCallbacks(true);
+        if (!toast.empty()) SetToast(toast);
+        ::InvalidateRect(hwnd_, nullptr, FALSE);
+      }
       return 0;
     }
     case WM_TIMER:
@@ -2283,7 +2406,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_ACTIVATE:
       if (LOWORD(wp) != WA_INACTIVE && cb_.get_config && !dirty_) {
-        ReloadFromCallbacks();
+        ReloadFromCallbacks(false);
       }
       break;
     case WM_ERASEBKGND:
