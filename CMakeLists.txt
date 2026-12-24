@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.20)
+project(hkrime-win LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(NOT WIN32)
+  message(WARNING "hkrime-win targets Windows (MSVC). Configure on Windows 10/11 with Visual Studio 2022 Build Tools.")
+endif()
+
+set(HKRIME_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hkrime-core" CACHE PATH "Path to hkrime-core source tree")
+if(NOT EXISTS "${HKRIME_CORE_DIR}/CMakeLists.txt")
+  message(FATAL_ERROR "hkrime-core not found at HKRIME_CORE_DIR=${HKRIME_CORE_DIR}")
+endif()
+
+# Static CRT (/MT) so HkrimeServer.exe and HkrimeTsf.dll have zero external VC++ Redist dependency.
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+set(HKRIME_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${HKRIME_CORE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/hkrime-core" EXCLUDE_FROM_ALL)
+
+# 1. HkrimeServer.exe: standalone background engine + Direct2D candidate UI host
+add_executable(HkrimeServer WIN32
+  src/server/main.cc
+  src/server/app.manifest
+)
+target_include_directories(HkrimeServer PRIVATE src)
+target_link_libraries(HkrimeServer PRIVATE hkrime_core advapi32 user32 d2d1 dwrite dwmapi)
+target_compile_definitions(HkrimeServer PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
+)
+if(MSVC)
+  target_compile_options(HkrimeServer PRIVATE /utf-8 /W3)
+endif()
+
+# 2. HkrimeTsf.dll: ultra-thin TSF COM text service (M2)
+add_library(HkrimeTsf SHARED
+  src/tsf/dll_main.cc
+  src/tsf/hkrime_tsf.def
+)
+target_include_directories(HkrimeTsf PRIVATE src)
+target_link_libraries(HkrimeTsf PRIVATE ole32 oleaut32 advapi32 user32)
+target_compile_definitions(HkrimeTsf PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+)
+if(MSVC)
+  target_compile_options(HkrimeTsf PRIVATE /utf-8 /W3)
+endif()
