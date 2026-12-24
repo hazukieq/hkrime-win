@@ -1,15 +1,30 @@
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/ipc_protocol.h"
 #include "hkrime/core_c_api.h"
+#include "server/candidate_window.h"
 #include "server/pipe_security.h"
 
 namespace {
+
+constexpr uint32_t kPageSize = 5;
+
+std::wstring Utf8ToWide(const std::string& s) {
+  if (s.empty()) return {};
+  int n = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  if (n <= 0) return {};
+  std::wstring w(static_cast<size_t>(n), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+  return w;
+}
 
 std::wstring BuildSessionPipeName() {
   DWORD sid = 0;
@@ -52,7 +67,31 @@ bool WriteExact(HANDLE pipe, const void* src, DWORD bytes) {
   return true;
 }
 
-void HandleClient(HANDLE pipe, HkSession* sess) {
+struct ServerState {
+  std::mutex mu;
+  HkEngine* engine = nullptr;
+  HkSession* sess = nullptr;
+  uint32_t schema_idx = 0;
+  uint32_t page = 0;
+  uint32_t cursor_in_page = 0;
+  RECT last_caret{200, 200, 202, 224};
+
+  std::mutex ui_mu;
+  hkrime::win::CandidateUiState pending_ui;
+  HWND ui_hwnd = nullptr;
+};
+
+void PostUiUpdate(ServerState& st, const hkrime::win::CandidateUiState& ui) {
+  {
+    std::lock_guard<std::mutex> lk(st.ui_mu);
+    st.pending_ui = ui;
+  }
+  if (st.ui_hwnd) {
+    ::PostMessageW(st.ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
+  }
+}
+
+void HandleClient(HANDLE pipe, ServerState& st) {
   hkrime::win::RequestHeader req{};
   while (ReadExact(pipe, &req, sizeof(req))) {
     if (req.magic != hkrime::win::kIpcMagic || req.version != hkrime::win::kIpcVersion) {
@@ -69,37 +108,134 @@ void HandleClient(HANDLE pipe, HkSession* sess) {
     std::string commit_text;
     std::string preedit;
     bool handled = false;
+    hkrime::win::CandidateUiState ui;
 
-    const auto op = static_cast<hkrime::win::OpCode>(req.opcode);
-    if (op == hkrime::win::OpCode::kPing) {
-      handled = true;
-    } else if (sess) {
-      switch (op) {
-        case hkrime::win::OpCode::kKeyEvent:
-          handled = hk_session_key_event(sess, req.arg0, req.arg1);
-          break;
-        case hkrime::win::OpCode::kSelectCandidate:
-          handled = hk_session_select_candidate(sess, req.arg0);
-          break;
-        case hkrime::win::OpCode::kSwitchSchema:
-          handled = hk_session_select_schema(sess, payload.c_str());
-          break;
-        case hkrime::win::OpCode::kFocusOut:
-          hk_session_clear(sess);
+    {
+      std::lock_guard<std::mutex> lk(st.mu);
+      const auto op = static_cast<hkrime::win::OpCode>(req.opcode);
+      if (op == hkrime::win::OpCode::kPing) {
+        handled = true;
+      } else if (op == hkrime::win::OpCode::kUpdateCaret) {
+        st.last_caret.left = static_cast<LONG>(req.arg0);
+        st.last_caret.top = static_cast<LONG>(req.arg1);
+        st.last_caret.right = static_cast<LONG>(req.arg0 + req.arg2);
+        st.last_caret.bottom = static_cast<LONG>(req.arg1 + req.arg3);
+        handled = true;
+      } else if (st.sess) {
+        // Query current composing state before dispatching navigation keys.
+        const HkSnapshot* cur = hk_session_snapshot(st.sess, 64);
+        const bool composing = cur && ((cur->preedit && cur->preedit[0] != '\0') ||
+                                       cur->num_candidates > 0);
+        const uint32_t total_cands = cur ? cur->num_candidates : 0;
+
+        if (op == hkrime::win::OpCode::kFocusOut) {
+          hk_session_reset(st.sess);
+          st.page = 0;
+          st.cursor_in_page = 0;
           handled = true;
-          break;
-        default:
+        } else if (op == hkrime::win::OpCode::kFocusIn) {
           handled = true;
-          break;
-      }
-      if (const HkSnapshot* snap = hk_session_snapshot(sess, 10)) {
-        if (snap->commit_text) commit_text = snap->commit_text;
-        if (snap->preedit) preedit = snap->preedit;
-        if (!preedit.empty() || snap->num_candidates > 0) {
-          resp.flags |= hkrime::win::kRespComposing;
+        } else if (op == hkrime::win::OpCode::kSelectCandidate) {
+          handled = hk_session_select_candidate(st.sess, req.arg0);
+          st.page = 0;
+          st.cursor_in_page = 0;
+        } else if (op == hkrime::win::OpCode::kSwitchSchema) {
+          if (!payload.empty()) {
+            handled = hk_session_select_schema(st.sess, payload.c_str());
+          } else if (st.engine) {
+            const uint32_t n = hk_engine_schema_count(st.engine);
+            if (n > 0) {
+              st.schema_idx = (st.schema_idx + 1) % n;
+              const char* sid = hk_engine_schema_id(st.engine, st.schema_idx);
+              if (sid) handled = hk_session_select_schema(st.sess, sid);
+            }
+          }
+          st.page = 0;
+          st.cursor_in_page = 0;
+        } else if (op == hkrime::win::OpCode::kKeyEvent) {
+          const uint32_t kv = req.arg0;
+          const uint32_t mods = req.arg1;
+          // Navigation keys when composing: Up/Down highlight, -/=/PgUp/PgDn page, Space/1-5 select.
+          if (composing && kv == 0xFF54u /* Down */) {
+            const uint32_t page_start = st.page * kPageSize;
+            const uint32_t page_len = (total_cands > page_start)
+                                          ? std::min(kPageSize, total_cands - page_start)
+                                          : 0;
+            if (page_len > 0) st.cursor_in_page = (st.cursor_in_page + 1) % page_len;
+            handled = true;
+          } else if (composing && kv == 0xFF52u /* Up */) {
+            const uint32_t page_start = st.page * kPageSize;
+            const uint32_t page_len = (total_cands > page_start)
+                                          ? std::min(kPageSize, total_cands - page_start)
+                                          : 0;
+            if (page_len > 0) {
+              st.cursor_in_page = (st.cursor_in_page + page_len - 1) % page_len;
+            }
+            handled = true;
+          } else if (composing && (kv == '=' || kv == 0xFF56u /* PgDn */)) {
+            if ((st.page + 1) * kPageSize < total_cands) {
+              ++st.page;
+              st.cursor_in_page = 0;
+            }
+            handled = true;
+          } else if (composing && (kv == '-' || kv == 0xFF55u /* PgUp */)) {
+            if (st.page > 0) {
+              --st.page;
+              st.cursor_in_page = 0;
+            }
+            handled = true;
+          } else if (composing && kv == ' ') {
+            const uint32_t pick = st.page * kPageSize + st.cursor_in_page;
+            handled = hk_session_select_candidate(st.sess, pick);
+            st.page = 0;
+            st.cursor_in_page = 0;
+          } else if (composing && kv >= '1' && kv <= '0' + kPageSize && mods == 0) {
+            const uint32_t pick = st.page * kPageSize + (kv - '1');
+            if (pick < total_cands) {
+              handled = hk_session_select_candidate(st.sess, pick);
+              st.page = 0;
+              st.cursor_in_page = 0;
+            } else {
+              handled = true;
+            }
+          } else {
+            handled = hk_session_key_event(st.sess, kv, mods);
+            st.page = 0;
+            st.cursor_in_page = 0;
+          }
         }
-        resp.candidate_count = snap->num_candidates;
+
+        if (const HkSnapshot* snap = hk_session_snapshot(st.sess, 64)) {
+          if (snap->commit_text) commit_text = snap->commit_text;
+          if (snap->preedit) preedit = snap->preedit;
+          const bool now_composing = !preedit.empty() || snap->num_candidates > 0;
+          if (now_composing) resp.flags |= hkrime::win::kRespComposing;
+          resp.candidate_count = snap->num_candidates;
+
+          ui.visible = now_composing;
+          ui.preedit = Utf8ToWide(preedit);
+          ui.caret_rect = st.last_caret;
+          const uint32_t start = st.page * kPageSize;
+          const uint32_t end = std::min(snap->num_candidates, start + kPageSize);
+          for (uint32_t i = start; i < end; ++i) {
+            hkrime::win::CandidateDisplayItem item;
+            if (snap->candidates[i].display_text) {
+              item.text = Utf8ToWide(snap->candidates[i].display_text);
+            }
+            if (snap->candidates[i].comment) {
+              item.comment = Utf8ToWide(snap->candidates[i].comment);
+            }
+            ui.items.push_back(std::move(item));
+          }
+          ui.highlighted = static_cast<int>(
+              std::min<uint32_t>(st.cursor_in_page, ui.items.empty() ? 0u : static_cast<uint32_t>(ui.items.size() - 1)));
+        }
       }
+    }
+
+    if (static_cast<hkrime::win::OpCode>(req.opcode) != hkrime::win::OpCode::kPing &&
+        static_cast<hkrime::win::OpCode>(req.opcode) != hkrime::win::OpCode::kUpdateCaret) {
+      PostUiUpdate(st, ui);
     }
 
     if (handled) resp.flags |= hkrime::win::kRespHandled;
@@ -112,15 +248,7 @@ void HandleClient(HANDLE pipe, HkSession* sess) {
   }
 }
 
-}  // namespace
-
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-  const std::string user_dir = ResolveUserDir();
-  HkEngine* engine = hk_engine_create(user_dir.c_str(), user_dir.c_str());
-  if (!engine) return 1;
-  hk_engine_deploy(engine, false);
-  HkSession* sess = hk_session_create(engine, nullptr);
-
+void PipeServerThread(ServerState* st) {
   hkrime::win::AppContainerPipeSecurity sec;
   const std::wstring pipe_name = BuildSessionPipeName();
 
@@ -141,15 +269,69 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const BOOL connected =
         ::ConnectNamedPipe(pipe, nullptr) || ::GetLastError() == ERROR_PIPE_CONNECTED;
     if (connected) {
-      HandleClient(pipe, sess);
+      // Spawn per-client thread so multiple apps (Notepad, Edge, VS Code) can stay connected.
+      std::thread([pipe, st]() {
+        HandleClient(pipe, *st);
+        ::FlushFileBuffers(pipe);
+        ::DisconnectNamedPipe(pipe);
+        ::CloseHandle(pipe);
+      }).detach();
+    } else {
+      ::CloseHandle(pipe);
     }
-    ::FlushFileBuffers(pipe);
-    ::DisconnectNamedPipe(pipe);
-    ::CloseHandle(pipe);
+  }
+}
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
+  // Single-instance mutex per Windows session.
+  DWORD sid = 0;
+  ::ProcessIdToSessionId(::GetCurrentProcessId(), &sid);
+  const std::wstring mtx_name = L"Local\\HkrimeServer-s" + std::to_wstring(sid);
+  HANDLE mtx = ::CreateMutexW(nullptr, TRUE, mtx_name.c_str());
+  if (!mtx || ::GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (mtx) ::CloseHandle(mtx);
+    return 0;
   }
 
-  if (sess) hk_session_destroy(sess);
-  hk_engine_flush(engine);
-  hk_engine_destroy(engine);
+  ServerState st;
+  const std::string user_dir = ResolveUserDir();
+  st.engine = hk_engine_create(user_dir.c_str(), user_dir.c_str());
+  if (!st.engine) {
+    ::CloseHandle(mtx);
+    return 1;
+  }
+  hk_engine_deploy(st.engine, false);
+  st.sess = hk_session_create(st.engine, "hakka");
+  if (!st.sess) st.sess = hk_session_create(st.engine, nullptr);
+
+  hkrime::win::CandidateWindow cand_win;
+  cand_win.Create(hinst);
+  st.ui_hwnd = cand_win.hwnd();
+
+  std::thread pipe_thread(PipeServerThread, &st);
+  pipe_thread.detach();
+
+  MSG msg{};
+  while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    if (msg.message == hkrime::win::kWmUpdateCandidateUi) {
+      hkrime::win::CandidateUiState snapshot;
+      {
+        std::lock_guard<std::mutex> lk(st.ui_mu);
+        snapshot = st.pending_ui;
+      }
+      cand_win.ApplyState(snapshot);
+      continue;
+    }
+    ::TranslateMessage(&msg);
+    ::DispatchMessageW(&msg);
+  }
+
+  cand_win.Destroy();
+  if (st.sess) hk_session_destroy(st.sess);
+  hk_engine_flush(st.engine);
+  hk_engine_destroy(st.engine);
+  ::CloseHandle(mtx);
   return 0;
 }

@@ -1,0 +1,67 @@
+#pragma once
+
+#include <msctf.h>
+#include <windows.h>
+
+#include <atomic>
+#include <string>
+
+#include "tsf/pipe_client.h"
+
+namespace hkrime::win {
+
+class HkrimeTextService final : public ITfTextInputProcessorEx,
+                                public ITfKeyEventSink,
+                                public ITfThreadMgrEventSink,
+                                public ITfCompositionSink {
+ public:
+  explicit HkrimeTextService(HINSTANCE hinst);
+  ~HkrimeTextService();
+
+  // IUnknown
+  STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override;
+  STDMETHODIMP_(ULONG) AddRef() override;
+  STDMETHODIMP_(ULONG) Release() override;
+
+  // ITfTextInputProcessor / Ex
+  STDMETHODIMP Activate(ITfThreadMgr* ptim, TfClientId tid) override;
+  STDMETHODIMP Deactivate() override;
+  STDMETHODIMP ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD flags) override;
+
+  // ITfKeyEventSink
+  STDMETHODIMP OnSetFocus(BOOL foreground) override;
+  STDMETHODIMP OnTestKeyDown(ITfContext* pic, WPARAM wparam, LPARAM lparam, BOOL* eaten) override;
+  STDMETHODIMP OnTestKeyUp(ITfContext* pic, WPARAM wparam, LPARAM lparam, BOOL* eaten) override;
+  STDMETHODIMP OnKeyDown(ITfContext* pic, WPARAM wparam, LPARAM lparam, BOOL* eaten) override;
+  STDMETHODIMP OnKeyUp(ITfContext* pic, WPARAM wparam, LPARAM lparam, BOOL* eaten) override;
+  STDMETHODIMP OnPreservedKey(ITfContext* pic, REFGUID rguid, BOOL* eaten) override;
+
+  // ITfThreadMgrEventSink
+  STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr* pdim) override { return S_OK; }
+  STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr* pdim) override { return S_OK; }
+  STDMETHODIMP OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr* pdimPrevFocus) override;
+  STDMETHODIMP OnPushContext(ITfContext* pic) override { return S_OK; }
+  STDMETHODIMP OnPopContext(ITfContext* pic) override { return S_OK; }
+
+  // ITfCompositionSink
+  STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition* pComposition) override;
+
+  // Called by internal EditSession
+  void ApplyEditResult(TfEditCookie ec, ITfContext* pic, const IpcReply& reply);
+
+ private:
+  bool ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* out_mods) const;
+  void EndComposition(TfEditCookie ec);
+
+  std::atomic<LONG> ref_{1};
+  ITfThreadMgr* thread_mgr_ = nullptr;
+  TfClientId client_id_ = TF_CLIENTID_NULL;
+  DWORD thread_mgr_sink_cookie_ = TF_INVALID_COOKIE;
+  ITfComposition* composition_ = nullptr;
+  bool composing_ = false;
+  bool ascii_mode_ = false;
+  bool shift_alone_ = false;
+  PipeClient pipe_;
+};
+
+}  // namespace hkrime::win

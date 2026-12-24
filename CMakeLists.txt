@@ -24,6 +24,7 @@ add_subdirectory("${HKRIME_CORE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/hkrime-core" 
 # 1. HkrimeServer.exe: standalone background engine + Direct2D candidate UI host
 add_executable(HkrimeServer WIN32
   src/server/main.cc
+  src/server/candidate_window.cc
   src/server/app.manifest
 )
 target_include_directories(HkrimeServer PRIVATE src)
@@ -38,6 +39,7 @@ endif()
 # 2. HkrimeTsf.dll: ultra-thin TSF COM text service (M2)
 add_library(HkrimeTsf SHARED
   src/tsf/dll_main.cc
+  src/tsf/text_service.cc
   src/tsf/hkrime_tsf.def
 )
 target_include_directories(HkrimeTsf PRIVATE src)
