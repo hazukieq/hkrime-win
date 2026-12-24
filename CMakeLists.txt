@@ -50,3 +50,16 @@ target_compile_definitions(HkrimeTsf PRIVATE
 if(MSVC)
   target_compile_options(HkrimeTsf PRIVATE /utf-8 /W3)
 endif()
+
+# 3. hkrime_win_smoke.exe: console smoke test for hkrime-core on Windows
+add_executable(hkrime_win_smoke
+  src/tests/win_smoke_test.cc
+  src/server/app.manifest
+)
+target_link_libraries(hkrime_win_smoke PRIVATE hkrime_core)
+target_compile_definitions(hkrime_win_smoke PRIVATE
+  WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
+)
+if(MSVC)
+  target_compile_options(hkrime_win_smoke PRIVATE /utf-8 /W3)
+endif()
