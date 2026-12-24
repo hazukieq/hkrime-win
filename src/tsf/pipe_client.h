@@ -12,6 +12,7 @@ struct IpcReply {
   bool ok = false;
   bool handled = false;
   bool composing = false;
+  bool panel_open = false;
   std::string commit_text;
   std::string preedit;
 };
@@ -89,6 +90,7 @@ class PipeClient {
     out.ok = true;
     out.handled = (resp.flags & kRespHandled) != 0;
     out.composing = (resp.flags & kRespComposing) != 0;
+    out.panel_open = (resp.flags & kRespPanelOpen) != 0;
     return out;
   }
 

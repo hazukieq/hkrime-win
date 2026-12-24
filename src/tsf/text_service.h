@@ -50,15 +50,35 @@ class HkrimeTextService final : public ITfTextInputProcessorEx,
   void ApplyEditResult(TfEditCookie ec, ITfContext* pic, const IpcReply& reply);
 
  private:
-  bool ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* out_mods) const;
+  bool ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* out_mods,
+                    PanelKind* out_panel = nullptr) const;
+  void SyncCaretFallback();
   void EndComposition(TfEditCookie ec);
+  static LRESULT CALLBACK HelperWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+  void CreateHelperWindow();
+  void DestroyHelperWindow();
+  void UpdatePollTimer();
+  void PollPending();
+  uint32_t HelperHwndU32() const;
+  void SetActiveContext(ITfContext* pic);
+  void CaptureContextFromDocument(ITfDocumentMgr* dim);
+  void ResolveActiveContext();
+  void CommitPendingText(const std::string& text);
 
   std::atomic<LONG> ref_{1};
+  HINSTANCE hinst_ = nullptr;
   ITfThreadMgr* thread_mgr_ = nullptr;
   TfClientId client_id_ = TF_CLIENTID_NULL;
   DWORD thread_mgr_sink_cookie_ = TF_INVALID_COOKIE;
   ITfComposition* composition_ = nullptr;
+  ITfContext* context_ = nullptr;
+  HWND helper_hwnd_ = nullptr;
+  UINT wm_commit_ready_ = 0;
+  bool poll_timer_ = false;
+  bool foreground_ = false;
+  UINT poll_interval_ = 0;
   bool composing_ = false;
+  bool panel_open_ = false;
   bool ascii_mode_ = false;
   bool shift_alone_ = false;
   PipeClient pipe_;

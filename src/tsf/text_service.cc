@@ -1,9 +1,32 @@
 #include "tsf/text_service.h"
 
+#include <cwchar>
 #include <string>
 
 namespace hkrime::win {
 namespace {
+
+constexpr wchar_t kHelperWndClass[] = L"HkrimeTsfHelper";
+constexpr UINT_PTR kHelperTimerPoll = 1;
+constexpr UINT kPollPanelMs = 30;
+constexpr UINT kPollIdleMs = 120;
+
+// Windows owned by the HKRIME server process (handwriting pad, symbol/clipboard
+// panels, tray host, candidate popup, settings window) are never text input
+// targets. The TSF text service is also loaded inside the server process, so
+// these windows must not consume the pending commit queue: the queued text is
+// meant for the next real input field that gains focus.
+bool IsHkrimeToolWindowClass(const wchar_t* cls) {
+  static constexpr const wchar_t* kClasses[] = {
+      L"HkrimeHandwritingPad", L"HkrimeToolPanelWindow", L"HkrimeServerTrayHost",
+      L"HkrimeCandidatePopup", L"HkrimeSettingsWindow",
+  };
+  if (!cls) return false;
+  for (const wchar_t* c : kClasses) {
+    if (::wcscmp(cls, c) == 0) return true;
+  }
+  return false;
+}
 
 std::wstring Utf8ToWide(const std::string& s) {
   if (s.empty()) return {};
@@ -55,9 +78,33 @@ class HkrimeEditSession final : public ITfEditSession {
   IpcReply reply_;
 };
 
+// Map OEM/digit virtual keys to ASCII punctuation for hkrime-core Chinese punctuation handling.
+uint32_t TranslateChinesePunctuation(WPARAM vk, bool shift) {
+  switch (vk) {
+    case VK_OEM_COMMA:  return shift ? '<' : ',';
+    case VK_OEM_PERIOD: return shift ? '>' : '.';
+    case VK_OEM_2:      return shift ? '?' : '/';
+    case VK_OEM_1:      return shift ? ':' : ';';
+    case VK_OEM_7:      return shift ? '"' : '\'';
+    case VK_OEM_4:      return shift ? '{' : '[';
+    case VK_OEM_6:      return shift ? '}' : ']';
+    case VK_OEM_5:      return shift ? '|' : '\\';
+    case VK_OEM_3:      return shift ? '~' : '`';
+    case VK_OEM_MINUS:  return shift ? '_' : '-';
+    case VK_OEM_PLUS:   return shift ? '+' : '=';
+    case '1':           return shift ? '!' : 0;
+    case '4':           return shift ? '$' : 0;
+    case '6':           return shift ? '^' : 0;
+    case '9':           return shift ? '(' : 0;
+    case '0':           return shift ? ')' : 0;
+    default:            return 0;
+  }
+}
+
 }  // namespace
 
 HkrimeTextService::HkrimeTextService(HINSTANCE hinst) {
+  hinst_ = hinst;
   pipe_.SetDllModule(hinst);
 }
 
@@ -115,6 +162,7 @@ STDMETHODIMP HkrimeTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
                     &thread_mgr_sink_cookie_);
     src->Release();
   }
+  CreateHelperWindow();
   return S_OK;
 }
 
@@ -124,6 +172,9 @@ STDMETHODIMP HkrimeTextService::Deactivate() {
     composition_ = nullptr;
   }
   composing_ = false;
+  panel_open_ = false;
+  DestroyHelperWindow();
+  SetActiveContext(nullptr);
 
   if (thread_mgr_) {
     ITfKeystrokeMgr* km = nullptr;
@@ -147,18 +198,174 @@ STDMETHODIMP HkrimeTextService::Deactivate() {
   return S_OK;
 }
 
+LRESULT CALLBACK HkrimeTextService::HelperWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  HkrimeTextService* self = nullptr;
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+    self = static_cast<HkrimeTextService*>(cs->lpCreateParams);
+    ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    return TRUE;
+  }
+  self = reinterpret_cast<HkrimeTextService*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (self && ((msg == WM_TIMER && wp == kHelperTimerPoll) ||
+               (self->wm_commit_ready_ != 0 && msg == self->wm_commit_ready_))) {
+    self->PollPending();
+    return 0;
+  }
+  return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+uint32_t HkrimeTextService::HelperHwndU32() const {
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(helper_hwnd_));
+}
+
+void HkrimeTextService::CreateHelperWindow() {
+  if (helper_hwnd_ || !hinst_) return;
+  if (wm_commit_ready_ == 0) {
+    wm_commit_ready_ = ::RegisterWindowMessageW(kCommitReadyMessageName);
+  }
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = &HkrimeTextService::HelperWndProc;
+  wc.hInstance = hinst_;
+  wc.lpszClassName = kHelperWndClass;
+  ::RegisterClassExW(&wc);
+  helper_hwnd_ = ::CreateWindowExW(0, kHelperWndClass, L"", WS_POPUP, 0, 0, 0, 0,
+                                   HWND_MESSAGE, nullptr, hinst_, this);
+  if (helper_hwnd_) UpdatePollTimer();
+}
+
+void HkrimeTextService::DestroyHelperWindow() {
+  if (poll_timer_ && helper_hwnd_) {
+    ::KillTimer(helper_hwnd_, kHelperTimerPoll);
+  }
+  poll_timer_ = false;
+  poll_interval_ = 0;
+  foreground_ = false;
+  if (helper_hwnd_) {
+    ::DestroyWindow(helper_hwnd_);
+    helper_hwnd_ = nullptr;
+  }
+}
+
+void HkrimeTextService::UpdatePollTimer() {
+  if (!helper_hwnd_) return;
+  const UINT interval = panel_open_ ? kPollPanelMs : kPollIdleMs;
+  if (poll_timer_ && poll_interval_ == interval) return;
+  if (poll_timer_) {
+    ::KillTimer(helper_hwnd_, kHelperTimerPoll);
+  }
+  poll_timer_ = ::SetTimer(helper_hwnd_, kHelperTimerPoll, interval, nullptr) != 0;
+  poll_interval_ = poll_timer_ ? interval : 0;
+}
+
+void HkrimeTextService::SetActiveContext(ITfContext* pic) {
+  if (pic == context_) return;
+  if (pic) pic->AddRef();
+  if (context_) context_->Release();
+  context_ = pic;
+}
+
+void HkrimeTextService::CaptureContextFromDocument(ITfDocumentMgr* dim) {
+  if (!dim) return;
+  ITfContext* top = nullptr;
+  if (SUCCEEDED(dim->GetTop(&top)) && top) {
+    SetActiveContext(top);
+    top->Release();
+    return;
+  }
+  IEnumTfContexts* contexts = nullptr;
+  if (FAILED(dim->EnumContexts(&contexts)) || !contexts) return;
+  top = nullptr;
+  ITfContext* current = nullptr;
+  ULONG fetched = 0;
+  while (contexts->Next(1, &current, &fetched) == S_OK && fetched == 1 && current) {
+    if (top) top->Release();
+    top = current;
+    current = nullptr;
+  }
+  if (top) {
+    SetActiveContext(top);
+    top->Release();
+  }
+  contexts->Release();
+}
+
+void HkrimeTextService::ResolveActiveContext() {
+  if (!thread_mgr_) return;
+  ITfDocumentMgr* dim = nullptr;
+  if (SUCCEEDED(thread_mgr_->GetFocus(&dim)) && dim) {
+    CaptureContextFromDocument(dim);
+    dim->Release();
+  } else {
+    SetActiveContext(nullptr);
+  }
+}
+
+void HkrimeTextService::CommitPendingText(const std::string& text) {
+  if (text.empty() || !context_ || client_id_ == TF_CLIENTID_NULL) return;
+  IpcReply edit;
+  edit.ok = true;
+  edit.handled = true;
+  edit.commit_text = text;
+  auto* es = new HkrimeEditSession(this, context_, std::move(edit));
+  HRESULT hr = S_OK;
+  context_->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+  es->Release();
+}
+
+void HkrimeTextService::PollPending() {
+  if (!helper_hwnd_) return;
+  // Never consume queued commits inside the HKRIME server process itself.
+  if (::GetModuleHandleW(L"HkrimeServer.exe") != nullptr) return;
+  // Only deliver queued tool-window commits while this text service's UI
+  // thread is actually in the foreground (or owns TSF focus inside a UWP host).
+  const HWND fg = ::GetForegroundWindow();
+  if (!fg) return;
+  DWORD fg_pid = 0;
+  ::GetWindowThreadProcessId(fg, &fg_pid);
+  wchar_t fg_class[64] = {};
+  ::GetClassNameW(fg, fg_class, 64);
+  if (IsHkrimeToolWindowClass(fg_class)) return;
+  if (fg_pid != ::GetCurrentProcessId() && !foreground_) return;
+  ResolveActiveContext();
+  IpcReply reply = pipe_.Call(OpCode::kPollPendingPanel, context_ ? 1u : 0u, HelperHwndU32());
+  if (!reply.ok) return;
+  panel_open_ = reply.panel_open;
+  UpdatePollTimer();
+  if (!reply.commit_text.empty()) CommitPendingText(reply.commit_text);
+}
+
 STDMETHODIMP HkrimeTextService::OnSetFocus(BOOL foreground) {
-  if (!foreground && composing_) {
+  foreground_ = foreground;
+  if (foreground) {
+    ResolveActiveContext();
+    if (helper_hwnd_ && ::GetModuleHandleW(L"HkrimeServer.exe") == nullptr) {
+      pipe_.Call(OpCode::kFocusIn, HelperHwndU32());
+    }
+  }
+  UpdatePollTimer();
+  if (!foreground && (composing_ || panel_open_)) {
     pipe_.Call(OpCode::kFocusOut);
     composing_ = false;
+    panel_open_ = false;
+    UpdatePollTimer();
+    SetActiveContext(nullptr);
   }
   return S_OK;
 }
 
 STDMETHODIMP HkrimeTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr*) {
-  if (!pdimFocus && composing_) {
+  if (pdimFocus) {
+    CaptureContextFromDocument(pdimFocus);
+  } else {
+    SetActiveContext(nullptr);
+  }
+  if (!pdimFocus && (composing_ || panel_open_)) {
     pipe_.Call(OpCode::kFocusOut);
     composing_ = false;
+    panel_open_ = false;
+    UpdatePollTimer();
   }
   return S_OK;
 }
@@ -173,21 +380,124 @@ STDMETHODIMP HkrimeTextService::OnCompositionTerminated(TfEditCookie, ITfComposi
   return S_OK;
 }
 
-bool HkrimeTextService::ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* out_mods) const {
+void HkrimeTextService::SyncCaretFallback() {
+  GUITHREADINFO gti{};
+  gti.cbSize = sizeof(gti);
+  if (::GetGUIThreadInfo(0, &gti) && gti.hwndCaret) {
+    RECT rc = gti.rcCaret;
+    POINT tl{rc.left, rc.top};
+    POINT br{rc.right, rc.bottom};
+    ::ClientToScreen(gti.hwndCaret, &tl);
+    ::ClientToScreen(gti.hwndCaret, &br);
+    if (br.y > tl.y) {
+      pipe_.Call(OpCode::kUpdateCaret,
+                 static_cast<uint32_t>(tl.x),
+                 static_cast<uint32_t>(tl.y),
+                 static_cast<uint32_t>(br.x - tl.x),
+                 static_cast<uint32_t>(br.y - tl.y));
+      return;
+    }
+  }
+  if (gti.hwndFocus) {
+    RECT rc{};
+    if (::GetWindowRect(gti.hwndFocus, &rc)) {
+      pipe_.Call(OpCode::kUpdateCaret,
+                 static_cast<uint32_t>(rc.left + 40),
+                 static_cast<uint32_t>(rc.top + 60), 2, 24);
+    }
+  }
+}
+
+bool HkrimeTextService::ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* out_mods,
+                                     PanelKind* out_panel) const {
+  if (out_panel) *out_panel = PanelKind::kNone;
   const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
   const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
   const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
   if (alt) return false;
-  if (ctrl) {
-    // Ctrl + Shift + / cycles schema.
-    if (shift && vk == VK_OEM_2) {
+
+  // Global HKRIME panel shortcuts (work in both Chinese and ASCII modes):
+  // - Ctrl+Shift+; : Handwriting pad
+  // - Ctrl+Shift+, : Symbols & Emoji panel
+  // - Ctrl+Shift+. : Clipboard history panel
+  // - Ctrl+Shift+/ : Quick Menu (schemas, toggles, open settings)
+  // - F4 / Ctrl+`  : Quick Menu (aligned with ibus-hkrime)
+  if (ctrl && shift) {
+    if (vk == VK_OEM_COMMA) {
+      if (out_panel) *out_panel = PanelKind::kSymbols;
+      *out_keyval = ',';
+      *out_mods = 0x5;
+      return true;
+    }
+    if (vk == VK_OEM_PERIOD) {
+      if (out_panel) *out_panel = PanelKind::kClipboard;
+      *out_keyval = '.';
+      *out_mods = 0x5;
+      return true;
+    }
+    if (vk == VK_OEM_2) {
+      if (out_panel) *out_panel = PanelKind::kQuickMenu;
       *out_keyval = '/';
       *out_mods = 0x5;
       return true;
     }
-    return false;
+    if (vk == VK_OEM_1) {
+      if (out_panel) *out_panel = PanelKind::kHandwriting;
+      *out_keyval = ';';
+      *out_mods = 0x5;
+      return true;
+    }
   }
+  if (ctrl && !shift && vk == VK_OEM_3) {
+    if (out_panel) *out_panel = PanelKind::kQuickMenu;
+    *out_keyval = '`';
+    *out_mods = 0x4;
+    return true;
+  }
+  if (!ctrl && !shift && vk == VK_F4) {
+    if (out_panel) *out_panel = PanelKind::kQuickMenu;
+    *out_keyval = 0xFFBEu;
+    *out_mods = 0;
+    return true;
+  }
+
+  // When a tool panel (Symbols / Clipboard / QuickMenu) is open, all non-modifier keys
+  // are owned by the panel (Android Hardware*Overlay behavior).
+  if (panel_open_) {
+    if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) return false;
+    *out_mods = shift ? 1u : 0u;
+    if (vk == VK_ESCAPE) *out_keyval = 0xFF1Bu;
+    else if (vk == VK_TAB) *out_keyval = 0xFF09u;
+    else if (vk == VK_SPACE) *out_keyval = ' ';
+    else if (vk == VK_RETURN) *out_keyval = 0xFF0Du;
+    else if (vk == VK_BACK) *out_keyval = 0xFF08u;
+    else if (vk == VK_LEFT) *out_keyval = 0xFF51u;
+    else if (vk == VK_UP) *out_keyval = 0xFF52u;
+    else if (vk == VK_RIGHT) *out_keyval = 0xFF53u;
+    else if (vk == VK_DOWN) *out_keyval = 0xFF54u;
+    else if (vk == VK_PRIOR) *out_keyval = 0xFF55u;
+    else if (vk == VK_NEXT) *out_keyval = 0xFF56u;
+    else if (vk == VK_DELETE) *out_keyval = 0xFFFFu;
+    else if (vk == VK_OEM_MINUS) *out_keyval = '-';
+    else if (vk == VK_OEM_PLUS) *out_keyval = '=';
+    else if (vk == VK_OEM_4) *out_keyval = '[';
+    else if (vk == VK_OEM_6) *out_keyval = ']';
+    else if (vk == 'P' && !shift) *out_keyval = 'p';
+    else if (vk >= '1' && vk <= '9' && !shift) *out_keyval = static_cast<uint32_t>(vk);
+    else *out_keyval = 0;
+    return true;
+  }
+
+  // Shift+Delete or Ctrl+Delete while composing deletes highlighted user candidate.
+  if (composing_ && vk == VK_DELETE && (shift || ctrl)) {
+    *out_keyval = 0xFFFFu;
+    *out_mods = (shift ? 1u : 0u) | (ctrl ? 4u : 0u);
+    return true;
+  }
+
+  if (ctrl) return false;
+
   if (ascii_mode_) return false;
 
   *out_mods = shift ? 1u : 0u;
@@ -201,14 +511,24 @@ bool HkrimeTextService::ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* 
     if (vk == VK_BACK) { *out_keyval = 0xFF08u; return true; }
     if (vk == VK_RETURN) { *out_keyval = 0xFF0Du; return true; }
     if (vk == VK_ESCAPE) { *out_keyval = 0xFF1Bu; return true; }
+    if (vk == VK_LEFT) { *out_keyval = 0xFF51u; return true; }
     if (vk == VK_UP) { *out_keyval = 0xFF52u; return true; }
+    if (vk == VK_RIGHT) { *out_keyval = 0xFF53u; return true; }
     if (vk == VK_DOWN) { *out_keyval = 0xFF54u; return true; }
     if (vk == VK_PRIOR) { *out_keyval = 0xFF55u; return true; }
     if (vk == VK_NEXT) { *out_keyval = 0xFF56u; return true; }
-    if (vk == VK_OEM_MINUS) { *out_keyval = '-'; return true; }
-    if (vk == VK_OEM_PLUS) { *out_keyval = '='; return true; }
+    if (vk == VK_OEM_MINUS && !shift) { *out_keyval = '-'; return true; }
+    if (vk == VK_OEM_PLUS && !shift) { *out_keyval = '='; return true; }
+    if (vk == VK_OEM_4 && !shift) { *out_keyval = '['; return true; }
+    if (vk == VK_OEM_6 && !shift) { *out_keyval = ']'; return true; }
     if (vk == VK_OEM_7 && !shift) { *out_keyval = '\''; return true; }
     if (vk >= '1' && vk <= '9' && !shift) { *out_keyval = static_cast<uint32_t>(vk); return true; }
+  }
+
+  // Chinese punctuation keys (routed to hkrime-core for full-width punctuation / candidates).
+  if (uint32_t p = TranslateChinesePunctuation(vk, shift); p != 0) {
+    *out_keyval = p;
+    return true;
   }
   return false;
 }
@@ -222,7 +542,8 @@ STDMETHODIMP HkrimeTextService::OnTestKeyDown(ITfContext*, WPARAM wparam, LPARAM
   }
   shift_alone_ = false;
   uint32_t kv = 0, mods = 0;
-  *eaten = ShouldEatKey(wparam, &kv, &mods) ? TRUE : FALSE;
+  PanelKind pk = PanelKind::kNone;
+  *eaten = ShouldEatKey(wparam, &kv, &mods, &pk) ? TRUE : FALSE;
   return S_OK;
 }
 
@@ -232,6 +553,7 @@ STDMETHODIMP HkrimeTextService::OnTestKeyUp(ITfContext*, WPARAM wparam, LPARAM, 
   if (wparam == VK_SHIFT && shift_alone_) {
     shift_alone_ = false;
     ascii_mode_ = !ascii_mode_;
+    pipe_.Call(OpCode::kSetAsciiMode, ascii_mode_ ? 1u : 0u);
     if (ascii_mode_ && composing_) {
       pipe_.Call(OpCode::kFocusOut);
       composing_ = false;
@@ -242,16 +564,24 @@ STDMETHODIMP HkrimeTextService::OnTestKeyUp(ITfContext*, WPARAM wparam, LPARAM, 
 
 STDMETHODIMP HkrimeTextService::OnKeyDown(ITfContext* pic, WPARAM wparam, LPARAM, BOOL* eaten) {
   if (!eaten) return E_INVALIDARG;
+  SetActiveContext(pic);
+  foreground_ = true;
+  UpdatePollTimer();
   uint32_t kv = 0, mods = 0;
-  if (!ShouldEatKey(wparam, &kv, &mods)) {
+  PanelKind panel = PanelKind::kNone;
+  if (!ShouldEatKey(wparam, &kv, &mods, &panel)) {
     *eaten = FALSE;
     return S_OK;
   }
 
   IpcReply reply;
-  if (mods == 0x5 && kv == '/') {
-    reply = pipe_.Call(OpCode::kSwitchSchema);
+  if (panel != PanelKind::kNone) {
+    SyncCaretFallback();
+    reply = pipe_.Call(OpCode::kOpenPanel, static_cast<uint32_t>(panel), HelperHwndU32());
   } else {
+    if (!composing_ && !panel_open_) {
+      SyncCaretFallback();
+    }
     reply = pipe_.Call(OpCode::kKeyEvent, kv, mods);
   }
 
@@ -261,7 +591,9 @@ STDMETHODIMP HkrimeTextService::OnKeyDown(ITfContext* pic, WPARAM wparam, LPARAM
   }
 
   composing_ = reply.composing;
-  if (pic) {
+  panel_open_ = reply.panel_open;
+  UpdatePollTimer();
+  if (pic && (!reply.commit_text.empty() || !reply.preedit.empty() || composition_)) {
     auto* es = new HkrimeEditSession(this, pic, std::move(reply));
     HRESULT hr_sess = S_OK;
     pic->RequestEditSession(client_id_, es, TF_ES_SYNC | TF_ES_READWRITE, &hr_sess);
@@ -343,7 +675,6 @@ void HkrimeTextService::ApplyEditResult(TfEditCookie ec, ITfContext* pic, const 
       if (SUCCEEDED(composition_->GetRange(&range)) && range) {
         range->SetText(ec, 0, wpre.c_str(), static_cast<LONG>(wpre.size()));
 
-        // Query screen caret rect to anchor HkrimeServer's Direct2D candidate popup.
         ITfContextView* view = nullptr;
         if (SUCCEEDED(pic->GetActiveView(&view)) && view) {
           RECT rc{};

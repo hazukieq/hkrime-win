@@ -7,25 +7,43 @@
 #include <string>
 #include <vector>
 
+#include "common/config.h"
+#include "common/ipc_protocol.h"
+
 namespace hkrime::win {
 
 struct CandidateDisplayItem {
   std::wstring text;
   std::wstring comment;
+  std::wstring badge;
+  bool muted = false;
 };
 
 struct CandidateUiState {
   bool visible = false;
+  PanelKind panel = PanelKind::kNone;
+  bool horizontal = true;
+  bool menu_badge_pill = false;
+  std::string comment_mode = "auto";
   std::wstring preedit;
-  std::wstring schema_label;
+  std::wstring page_label;
+  std::wstring footer_hint;
+  std::vector<std::wstring> tabs;
+  int active_tab = 0;
   std::vector<CandidateDisplayItem> items;
   int highlighted = 0;
-  RECT caret_rect{100, 100, 102, 124};
+  RECT caret_rect{160, 160, 162, 184};
+  ThemePalette palette = ResolveThemePalette("default", "auto");
 };
 
 inline constexpr UINT kWmUpdateCandidateUi = WM_APP + 101;
+inline constexpr UINT kWmOpenSettings = WM_APP + 102;
+inline constexpr UINT kWmTrayIcon = WM_APP + 103;
+// wParam: 1=panel tab clicked (lParam=tab index), 2=wheel (lParam=delta).
+inline constexpr UINT kWmCandidateAction = WM_APP + 104;
 
-// Per-Monitor V2 Direct2D/DirectWrite floating candidate popup matching HKRIME DESIGN.md (6dp radius).
+// Per-Monitor V2 Direct2D/DirectWrite floating candidate & tool panel popup.
+// Applies ibus-hkrime ThemePalette and Android external-mode panel layout parity.
 class CandidateWindow {
  public:
   CandidateWindow() = default;
@@ -35,7 +53,6 @@ class CandidateWindow {
   void Destroy();
   HWND hwnd() const { return hwnd_; }
 
-  // Called on GUI thread to apply latest state and repaint.
   void ApplyState(const CandidateUiState& state);
 
  private:
@@ -45,6 +62,10 @@ class CandidateWindow {
   void DiscardResources();
   void Paint();
   void ResizeAndPosition();
+  void RebuildLayout();
+  float MeasureTextWidth(const std::wstring& s, IDWriteTextFormat* fmt) const;
+  int SymbolColumns() const;
+  int VisiblePanelRows() const;
 
   HWND hwnd_ = nullptr;
   ID2D1Factory* d2d_factory_ = nullptr;
@@ -54,9 +75,21 @@ class CandidateWindow {
   IDWriteTextFormat* fmt_cand_ = nullptr;
   IDWriteTextFormat* fmt_index_ = nullptr;
   IDWriteTextFormat* fmt_comment_ = nullptr;
+  IDWriteTextFormat* fmt_hint_ = nullptr;
+  IDWriteTextFormat* fmt_emoji_ = nullptr;
+  IDWriteTextFormat* fmt_emoji_small_ = nullptr;
 
   CandidateUiState state_;
-  int win_w_ = 240;
+  std::vector<float> horiz_item_widths_;
+  std::vector<std::wstring> effective_comments_;
+  float tabs_total_width_ = 0.0f;
+  int symbol_cols_ = 7;
+  int scroll_top_row_ = 0;
+  int last_highlighted_ = -1;
+  int prev_active_tab_ = -1;
+  D2D1_RECT_F panel_viewport_{};
+  float row_height_ = 30.0f;
+  int win_w_ = 260;
   int win_h_ = 160;
 };
 

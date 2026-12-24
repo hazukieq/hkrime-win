@@ -21,15 +21,32 @@ endif()
 set(HKRIME_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${HKRIME_CORE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/hkrime-core" EXCLUDE_FROM_ALL)
 
-# 1. HkrimeServer.exe: standalone background engine + Direct2D candidate UI host
+# 1. HkrimeServer.exe: standalone background engine + Direct2D candidate/panel UI + Settings + Tray
+set(SYMBOL_RES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/res/symbols")
+configure_file(src/res/symbols.rc.in "${CMAKE_CURRENT_BINARY_DIR}/symbols.rc" @ONLY)
 add_executable(HkrimeServer WIN32
+  src/common/config.cc
+  src/common/candidate_policy.cc
+  src/common/clipboard_store.cc
+  src/common/model_downloader.cc
+  src/common/schema_meta.cc
+  src/common/symbol_repo.cc
   src/server/main.cc
   src/server/candidate_window.cc
+  src/server/handwriting_window.cc
+  src/server/tool_panel_window.cc
+  src/server/settings_window.cc
   src/server/app.manifest
   src/res/hkrime.rc
+  "${CMAKE_CURRENT_BINARY_DIR}/symbols.rc"
 )
-target_include_directories(HkrimeServer PRIVATE src)
-target_link_libraries(HkrimeServer PRIVATE hkrime_core advapi32 user32 d2d1 dwrite dwmapi)
+target_include_directories(HkrimeServer PRIVATE
+  src
+  "${HKRIME_CORE_DIR}/third_party"
+)
+target_link_libraries(HkrimeServer PRIVATE
+  hkrime_core advapi32 user32 gdi32 shell32 comctl32 d2d1 dwrite dwmapi winhttp bcrypt
+)
 target_compile_definitions(HkrimeServer PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
 )
@@ -37,7 +54,7 @@ if(MSVC)
   target_compile_options(HkrimeServer PRIVATE /utf-8 /W3)
 endif()
 
-# 2. HkrimeTsf.dll: ultra-thin TSF COM text service (M2)
+# 2. HkrimeTsf.dll: ultra-thin TSF COM text service
 add_library(HkrimeTsf SHARED
   src/tsf/dll_main.cc
   src/tsf/text_service.cc
@@ -64,4 +81,19 @@ target_compile_definitions(hkrime_win_smoke PRIVATE
 )
 if(MSVC)
   target_compile_options(hkrime_win_smoke PRIVATE /utf-8 /W3)
+endif()
+
+# 4. hkrime_win_policy_test.exe: pure logic tests for Android-aligned panel policies
+add_executable(hkrime_win_policy_test
+  src/tests/policy_test.cc
+  src/common/candidate_policy.cc
+  src/common/clipboard_store.cc
+  src/common/symbol_repo.cc
+)
+target_include_directories(hkrime_win_policy_test PRIVATE src)
+target_compile_definitions(hkrime_win_policy_test PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
+)
+if(MSVC)
+  target_compile_options(hkrime_win_policy_test PRIVATE /utf-8 /W3)
 endif()

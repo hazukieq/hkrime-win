@@ -1,21 +1,60 @@
 #include <windows.h>
+#include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "common/candidate_policy.h"
+#include "common/clipboard_store.h"
+#include "common/config.h"
 #include "common/ipc_protocol.h"
+#include "common/model_downloader.h"
+#include "common/symbol_repo.h"
 #include "hkrime/core_c_api.h"
 #include "server/candidate_window.h"
+#include "server/handwriting_window.h"
 #include "server/pipe_security.h"
+#include "server/settings_window.h"
+#include "server/tool_panel_window.h"
 
 namespace {
 
-constexpr uint32_t kPageSize = 5;
+constexpr wchar_t kTrayWndClass[] = L"HkrimeServerTrayHost";
+constexpr UINT kTrayIconId = 1;
+constexpr uint32_t kMaxSnapshotCandidates = 64u;
+
+enum TrayMenuId : UINT {
+  kMenuOpenSettings = 2001,
+  kMenuOpenDir = 2002,
+  kMenuDeploy = 2003,
+  kMenuExit = 2004,
+  kMenuHandwriting = 2005,
+  kMenuSymbols = 2006,
+  kMenuClipboard = 2007,
+};
+
+constexpr UINT kWmOpenToolPanel = WM_APP + 122;
+constexpr UINT kWmScheduleCommitFallback = WM_APP + 123;
+constexpr UINT kWmOpenOnboarding = WM_APP + 124;
+constexpr UINT_PTR kTimerCommitFallback = 2;
+constexpr UINT kCommitFallbackDelayMs = 80;
+
+enum class MenuTab : int {
+  kSchema = 0,
+  kSwitch = 1,
+  kTheme = 2,
+  kGuide = 3,
+};
 
 std::wstring Utf8ToWide(const std::string& s) {
   if (s.empty()) return {};
@@ -24,6 +63,17 @@ std::wstring Utf8ToWide(const std::string& s) {
   std::wstring w(static_cast<size_t>(n), L'\0');
   ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
   return w;
+}
+
+std::string WideToUtf8(const std::wstring& w) {
+  if (w.empty()) return {};
+  int n = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                                nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return {};
+  std::string s(static_cast<size_t>(n), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                        s.data(), n, nullptr, nullptr);
+  return s;
 }
 
 std::wstring BuildSessionPipeName() {
@@ -67,19 +117,275 @@ bool WriteExact(HANDLE pipe, const void* src, DWORD bytes) {
   return true;
 }
 
+int64_t NowMs() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+struct MenuSchemaRow {
+  std::string id;
+  std::wstring name;
+  bool enabled = false;
+  bool current = false;
+};
+
+std::vector<MenuSchemaRow> GetMenuSchemaRows(HkEngine* engine, const hkrime::win::AppConfig& cfg) {
+  std::vector<MenuSchemaRow> rows;
+  if (!engine) return rows;
+  const uint32_t n = hk_engine_schema_count(engine);
+  for (uint32_t i = 0; i < n; ++i) {
+    const char* sid = hk_engine_schema_id(engine, i);
+    if (!sid || !*sid) continue;
+    if (hk_engine_schema_desktop_support(engine, i) == HK_DESKTOP_UNSUPPORTED) continue;
+    const char* sname = hk_engine_schema_name(engine, i);
+    MenuSchemaRow r;
+    r.id = sid;
+    r.name = (sname && *sname) ? Utf8ToWide(sname) : Utf8ToWide(sid);
+    r.enabled = std::find(cfg.enabled_schemas.begin(), cfg.enabled_schemas.end(), r.id) !=
+                cfg.enabled_schemas.end();
+    r.current = (cfg.active_schema == r.id);
+    rows.push_back(std::move(r));
+  }
+  std::sort(rows.begin(), rows.end(), [](const MenuSchemaRow& a, const MenuSchemaRow& b) {
+    if (a.current != b.current) return a.current > b.current;
+    if (a.enabled != b.enabled) return a.enabled > b.enabled;
+    return a.id < b.id;
+  });
+  return rows;
+}
+
+std::vector<std::pair<std::string, std::wstring>> GetMenuThemeRows(const std::string& user_dir) {
+  hkrime::win::ReloadUserThemes(user_dir);
+  std::vector<std::pair<std::string, std::wstring>> rows;
+  for (const auto& opt : hkrime::win::GetAllThemeOptions()) {
+    if (opt.id == "system") continue;
+    rows.emplace_back(opt.id, opt.name);
+  }
+  return rows;
+}
+
+const std::vector<std::pair<std::wstring, std::wstring>>& GetMenuGuideRows() {
+  static const std::vector<std::pair<std::wstring, std::wstring>> kGuide = {
+      {L"桌面端恒为物理键盘外设模式（仅 26 键及 physic 方案）", L"仅26键"},
+      {L"单击切换中 / 英文", L"Shift"},
+      {L"数字选词；空格/回车上屏高亮词", L"1-9 / Space"},
+      {L"横排 ←/→ 选词、↑/↓ 翻页；竖排 ↑/↓ 选词、←/→ 翻页；- / = 翻页", L"←→ / ↑↓"},
+      {L"符号与表情（[ ] / - = 切分类，方向键选）", L"Ctrl+Shift+,"},
+      {L"剪切板历史（↑↓ / 1-9 贴，P 置顶，Del 删）", L"Ctrl+Shift+."},
+      {L"手写输入（画布 + 候选，Backspace 撤销）", L"Ctrl+Shift+;"},
+      {L"设置菜单（←→ / [ ] 切页，Space 启停）", L"Ctrl+Shift+?"},
+      {L"完整说明：打开 HKRIME 设置", L"设置"},
+  };
+  return kGuide;
+}
+
+std::wstring CommentModeLabel(const std::string& mode) {
+  if (mode == "off") return L"完全关闭";
+  if (mode == "show") return L"始终显示";
+  return L"超长自动隐藏";
+}
+
+std::wstring TradLabel(bool traditional) {
+  return traditional ? L"✓ 繁体输出（当前繁体）" : L"○ 繁体输出（当前简体）";
+}
+
+std::wstring InlineModeLabel(const hkrime::win::AppConfig& cfg) {
+  if (!cfg.inline_preedit) return L"不显示";
+  return cfg.preedit_style == "composition" ? L"拼音" : L"首选词";
+}
+
+struct HwCandidateView {
+  std::wstring text;
+  std::wstring reading;
+};
+
 struct ServerState {
   std::mutex mu;
+  std::string user_dir;
   HkEngine* engine = nullptr;
   HkSession* sess = nullptr;
-  uint32_t schema_idx = 0;
+  hkrime::win::AppConfig cfg;
+  bool private_mode = false;
+  bool ascii_mode = false;
+
   uint32_t page = 0;
   uint32_t cursor_in_page = 0;
   RECT last_caret{200, 200, 202, 224};
 
+  hkrime::win::PanelKind active_panel = hkrime::win::PanelKind::kNone;
+
+  // Android external mode panel state.
+  std::vector<hkrime::win::SymbolCategory> symbol_cats;
+  int sym_cat = 0;
+  int panel_cursor = 0;
+  int menu_tab = static_cast<int>(MenuTab::kSchema);
+  bool menu_busy = false;
+  std::wstring menu_busy_hint;
+  std::unique_ptr<hkrime::win::ClipboardStore> clipboard;
+
+  // Desktop handwriting pad (aligned with ibus-hkrime).
+  HkHandwriting* hw = nullptr;
+  hkrime::win::HandwritingWindow* hw_win = nullptr;
+  std::vector<HwCandidateView> hw_cands;
+  int hw_cands_seq = 0;
+  std::string pending_hw_commit;
+  int64_t pending_hw_commit_ms = 0;
+  std::atomic<int> hw_workers{0};
+  UINT wm_commit_ready = 0;
+  HWND last_target_helper_hwnd = nullptr;
+  DWORD last_target_pid = 0;
+
   std::mutex ui_mu;
   hkrime::win::CandidateUiState pending_ui;
   HWND ui_hwnd = nullptr;
+  HWND host_hwnd = nullptr;
+  HINSTANCE hinst = nullptr;
 };
+
+void EnsureHwModelLocked(ServerState& st) {
+  if (st.hw) return;
+  const std::filesystem::path model =
+      std::filesystem::path(st.user_dir) / "models" / "hkhw.bin";
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(model, ec)) return;
+  st.hw = hk_hw_open(model.string().c_str());
+}
+
+void StartHandwritingRecognition(
+    ServerState& st, std::vector<std::vector<hkrime::win::HandwritingPoint>> strokes,
+    int seq) {
+  st.hw_workers.fetch_add(1);
+  std::thread([&st, strokes = std::move(strokes), seq]() {
+    std::vector<std::wstring> texts;
+    std::vector<std::wstring> readings;
+    {
+      std::lock_guard<std::mutex> lk(st.mu);
+      if (!strokes.empty()) {
+        EnsureHwModelLocked(st);
+        const bool latest = st.hw_win && st.hw_win->CurrentSeq() == seq;
+        if (st.hw && latest) {
+          std::vector<float> xy;
+          std::vector<uint32_t> lens;
+          for (const auto& s : strokes) {
+            if (s.empty()) continue;
+            lens.push_back(static_cast<uint32_t>(s.size()));
+            for (const auto& p : s) {
+              xy.push_back(p.x);
+              xy.push_back(p.y);
+            }
+          }
+          if (!lens.empty()) {
+            HkHwCandidate cands[9]{};
+            const uint32_t got = hk_hw_recognize_with_session(
+                st.hw, st.sess, xy.data(), lens.data(),
+                static_cast<uint32_t>(lens.size()), 9, cands);
+            if (st.hw_win && st.hw_win->CurrentSeq() == seq) {
+              st.hw_cands.clear();
+              st.hw_cands_seq = seq;
+              for (uint32_t i = 0; i < got; ++i) {
+                const char* text = cands[i].text ? cands[i].text : "";
+                if (!*text) continue;
+                HwCandidateView view;
+                view.text = Utf8ToWide(text);
+                if (st.sess) {
+                  const char* reading = hk_session_query_text_reading(st.sess, text);
+                  if (reading && *reading) view.reading = Utf8ToWide(reading);
+                }
+                st.hw_cands.push_back(view);
+                texts.push_back(std::move(view.text));
+                readings.push_back(std::move(view.reading));
+              }
+            }
+          }
+        }
+      }
+    }
+    if (st.hw_win && st.hw_win->CurrentSeq() == seq) {
+      st.hw_win->PostCandidates(seq, std::move(texts), std::move(readings));
+    }
+    st.hw_workers.fetch_sub(1);
+  }).detach();
+}
+
+bool IsNonInputShellWindow(HWND hwnd) {
+  if (!hwnd || !::IsWindow(hwnd)) return true;
+  DWORD pid = 0;
+  ::GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0 || pid == ::GetCurrentProcessId()) return true;
+  wchar_t cls[64] = {};
+  ::GetClassNameW(hwnd, cls, 64);
+  static constexpr const wchar_t* kSkip[] = {
+      L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"NotifyIconOverflowWindow",
+      L"Progman",       L"WorkerW",
+  };
+  for (const wchar_t* s : kSkip) {
+    if (::wcscmp(cls, s) == 0) return true;
+  }
+  return false;
+}
+
+void SendUnicodeFallback(const std::wstring& text) {
+  if (text.empty()) return;
+  std::vector<INPUT> inputs;
+  inputs.reserve(text.size() * 2);
+  for (size_t i = 0; i < text.size(); ++i) {
+    const wchar_t ch = text[i];
+    if (ch == L'\r' || ch == L'\n') {
+      if (ch == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+      INPUT down{};
+      down.type = INPUT_KEYBOARD;
+      down.ki.wVk = VK_RETURN;
+      INPUT up = down;
+      up.ki.dwFlags = KEYEVENTF_KEYUP;
+      inputs.push_back(down);
+      inputs.push_back(up);
+      continue;
+    }
+    INPUT down{};
+    down.type = INPUT_KEYBOARD;
+    down.ki.wScan = static_cast<WORD>(ch);
+    down.ki.dwFlags = KEYEVENTF_UNICODE;
+    INPUT up = down;
+    up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+    inputs.push_back(down);
+    inputs.push_back(up);
+  }
+  if (!inputs.empty()) {
+    ::SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+  }
+}
+
+void RememberTargetHelperLocked(ServerState& st, uint64_t client_pid, uint32_t helper_u32) {
+  if (helper_u32 == 0) return;
+  if (client_pid == static_cast<uint64_t>(::GetCurrentProcessId())) return;
+  HWND h = reinterpret_cast<HWND>(static_cast<uintptr_t>(helper_u32));
+  if (!::IsWindow(h)) return;
+  st.last_target_helper_hwnd = h;
+  st.last_target_pid = static_cast<DWORD>(client_pid);
+}
+
+void QueuePendingCommit(ServerState& st, const std::wstring& text) {
+  const std::string utf8 = WideToUtf8(text);
+  if (utf8.empty()) return;
+  HWND target_helper = nullptr;
+  UINT wm_ready = 0;
+  HWND host = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(st.mu);
+    if (st.pending_hw_commit.size() + utf8.size() > 4096) return;
+    st.pending_hw_commit += utf8;
+    st.pending_hw_commit_ms = NowMs();
+    target_helper = st.last_target_helper_hwnd;
+    wm_ready = st.wm_commit_ready;
+    host = st.host_hwnd;
+  }
+  if (target_helper && wm_ready != 0 && ::IsWindow(target_helper)) {
+    ::PostMessageW(target_helper, wm_ready, 0, 0);
+  }
+  if (host) {
+    ::PostMessageW(host, kWmScheduleCommitFallback, 0, 0);
+  }
+}
 
 void PostUiUpdate(ServerState& st, const hkrime::win::CandidateUiState& ui) {
   {
@@ -89,6 +395,476 @@ void PostUiUpdate(ServerState& st, const hkrime::win::CandidateUiState& ui) {
   if (st.ui_hwnd) {
     ::PostMessageW(st.ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
   }
+}
+
+int SymbolColumnsForItems(const std::vector<hkrime::win::SymbolItem>& items) {
+  size_t max_len = 0;
+  // Android HardwareSymbolOverlay computes spanCount from items.take(24) only.
+  const size_t sample = std::min<size_t>(items.size(), 24u);
+  for (size_t i = 0; i < sample; ++i) {
+    max_len = std::max(max_len, items[i].text.size());
+  }
+  if (max_len >= 5) return 3;
+  if (max_len >= 3) return 4;
+  return 7;
+}
+
+std::vector<hkrime::win::ClipboardEntry> CurrentClipboardEntries(ServerState& st) {
+  if (!st.clipboard) return {};
+  return st.clipboard->Entries();
+}
+
+int MenuRowCount(ServerState& st) {
+  switch (static_cast<MenuTab>(st.menu_tab)) {
+    case MenuTab::kSchema: return static_cast<int>(GetMenuSchemaRows(st.engine, st.cfg).size());
+    case MenuTab::kSwitch: return 7;
+    case MenuTab::kTheme: return static_cast<int>(GetMenuThemeRows(st.user_dir).size());
+    case MenuTab::kGuide: return static_cast<int>(GetMenuGuideRows().size());
+  }
+  return 0;
+}
+
+std::wstring MenuDefaultHint(int tab) {
+  switch (static_cast<MenuTab>(tab)) {
+    case MenuTab::kSchema: return L"←→ / [ ] 切页 · Enter/1-9 切 · Space 启停 · Esc 关";
+    case MenuTab::kSwitch: return L"←→ / [ ] 切页 · ↑↓ 选 · Enter/1-9 开关 · Esc 关";
+    case MenuTab::kTheme: return L"←→ / [ ] 切页 · ↑↓ 选 · Enter/1-9 换色 · Esc 关";
+    case MenuTab::kGuide: return L"←→ / [ ] 切页 · ↑↓ 浏览 · Esc 关闭";
+  }
+  return {};
+}
+
+hkrime::win::CandidateUiState BuildPanelUi(ServerState& st) {
+  if (st.active_panel == hkrime::win::PanelKind::kHandwriting) {
+    return hkrime::win::CandidateUiState{};
+  }
+  hkrime::win::CandidateUiState ui;
+  ui.palette = hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
+  ui.caret_rect = st.last_caret;
+  ui.panel = st.active_panel;
+  ui.horizontal = false;
+  ui.comment_mode = st.cfg.comment_mode;
+  ui.visible = true;
+
+  if (st.active_panel == hkrime::win::PanelKind::kSymbols) {
+    if (st.symbol_cats.empty()) st.symbol_cats = hkrime::win::LoadSymbolCategories(st.user_dir);
+    if (st.symbol_cats.empty()) {
+      ui.preedit = L"符号与表情";
+      ui.footer_hint = L"暂无符号分类 · Esc 关闭";
+      return ui;
+    }
+    st.sym_cat = std::clamp(st.sym_cat, 0, static_cast<int>(st.symbol_cats.size()) - 1);
+    for (const auto& c : st.symbol_cats) ui.tabs.push_back(c.title);
+    ui.active_tab = st.sym_cat;
+    const auto& cat = st.symbol_cats[st.sym_cat];
+    for (const auto& it : cat.items) {
+      hkrime::win::CandidateDisplayItem item;
+      item.text = it.text;
+      ui.items.push_back(std::move(item));
+    }
+    st.panel_cursor = std::clamp(st.panel_cursor, 0,
+                                 std::max(0, static_cast<int>(ui.items.size()) - 1));
+    ui.highlighted = st.panel_cursor;
+    ui.footer_hint = L"[ ] / - = 切分类 · 方向键选 · Enter 上屏 · Esc 关闭";
+  } else if (st.active_panel == hkrime::win::PanelKind::kClipboard) {
+    ui.preedit = L"剪切板历史";
+    const auto entries = CurrentClipboardEntries(st);
+    ui.page_label = std::to_wstring(entries.size()) + L" 条";
+    if (entries.empty()) {
+      hkrime::win::CandidateDisplayItem item;
+      item.text = L"暂无剪贴板历史";
+      item.muted = true;
+      ui.items.push_back(std::move(item));
+      st.panel_cursor = 0;
+      ui.highlighted = -1;
+    } else {
+      for (const auto& e : entries) {
+        hkrime::win::CandidateDisplayItem item;
+        item.text = e.text;
+        if (e.pinned) item.badge = L"置顶";
+        ui.items.push_back(std::move(item));
+      }
+      st.panel_cursor = std::clamp(st.panel_cursor, 0,
+                                   static_cast<int>(ui.items.size()) - 1);
+      ui.highlighted = st.panel_cursor;
+    }
+    ui.footer_hint = L"↑↓ / 1-9 粘贴 · P 置顶 · Del 删除 · Esc 关闭";
+  } else if (st.active_panel == hkrime::win::PanelKind::kQuickMenu) {
+    ui.preedit = L"设置菜单";
+    ui.menu_badge_pill = true;
+    ui.tabs = {L"方案", L"开关", L"主题", L"说明"};
+    ui.active_tab = st.menu_tab;
+
+    switch (static_cast<MenuTab>(st.menu_tab)) {
+      case MenuTab::kSchema: {
+        const auto rows = GetMenuSchemaRows(st.engine, st.cfg);
+        for (const auto& r : rows) {
+          hkrime::win::CandidateDisplayItem item;
+          item.text = r.name;
+          item.badge = r.current ? L"✓ 当前" : (r.enabled ? L"已启用" : L"未启用");
+          item.muted = !r.enabled;
+          ui.items.push_back(std::move(item));
+        }
+        break;
+      }
+      case MenuTab::kSwitch: {
+        const auto add = [&](std::wstring title, std::wstring badge) {
+          hkrime::win::CandidateDisplayItem item;
+          item.text = std::move(title);
+          item.badge = std::move(badge);
+          ui.items.push_back(std::move(item));
+        };
+        add(TradLabel(st.cfg.traditional), L"切换");
+        add(std::wstring(st.cfg.emoji ? L"✓ Emoji 联想" : L"○ Emoji 联想"), L"切换");
+        add(std::wstring(st.cfg.kaomoji ? L"✓ 颜文字联想" : L"○ 颜文字联想"), L"切换");
+        add(std::wstring(L"候选窗排列：") + (st.cfg.horizontal ? L"横排" : L"竖排"), L"切换");
+        add(L"每页候选数：" + std::to_wstring(st.cfg.page_size) + L" 个", L"+1");
+        add(L"候选拼音提示：" + CommentModeLabel(st.cfg.comment_mode), L"切换");
+        add(L"输入框内显示：" + InlineModeLabel(st.cfg), L"切换");
+        break;
+      }
+      case MenuTab::kTheme: {
+        const auto rows = GetMenuThemeRows(st.user_dir);
+        for (const auto& [id, name] : rows) {
+          hkrime::win::CandidateDisplayItem item;
+          item.text = name;
+          item.badge = (st.cfg.color_scheme == id) ? L"✓ 当前" : L"";
+          ui.items.push_back(std::move(item));
+        }
+        break;
+      }
+      case MenuTab::kGuide: {
+        for (const auto& [title, badge] : GetMenuGuideRows()) {
+          hkrime::win::CandidateDisplayItem item;
+          item.text = title;
+          item.badge = badge;
+          ui.items.push_back(std::move(item));
+        }
+        break;
+      }
+    }
+    st.panel_cursor = std::clamp(st.panel_cursor, 0,
+                                 std::max(0, static_cast<int>(ui.items.size()) - 1));
+    ui.highlighted = st.panel_cursor;
+    ui.footer_hint = !st.menu_busy_hint.empty() ? st.menu_busy_hint : MenuDefaultHint(st.menu_tab);
+  }
+  return ui;
+}
+
+void SaveConfigLocked(ServerState& st) {
+  hkrime::win::SaveAppConfig(st.user_dir, st.cfg);
+}
+
+void ApplyRuntimeConfigLocked(ServerState& st) {
+  if (st.sess) {
+    hkrime::win::ApplyConfigToSession(st.sess, st.cfg, st.cfg.active_schema, st.private_mode);
+  }
+}
+
+void RecreateSessionLocked(ServerState& st, const std::string& schema_id) {
+  if (st.sess) {
+    hk_session_destroy(st.sess);
+    st.sess = nullptr;
+  }
+  st.sess = hk_session_create(st.engine, schema_id.empty() ? nullptr : schema_id.c_str());
+  if (!st.sess) st.sess = hk_session_create(st.engine, nullptr);
+  if (st.sess) {
+    hkrime::win::ApplyConfigToSession(st.sess, st.cfg, st.cfg.active_schema, st.private_mode);
+  }
+  st.page = 0;
+  st.cursor_in_page = 0;
+}
+
+void StartSchemaToggleAsync(ServerState* st, std::string schema_id, bool enable,
+                            bool switch_after) {
+  // Caller (HandleClient) already holds st->mu.
+  if (st->menu_busy) return;
+  st->menu_busy = true;
+  st->menu_busy_hint = enable ? L"正在启用并部署方案…" : L"正在停用并部署方案…";
+  if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
+    const auto ui = BuildPanelUi(*st);
+    PostUiUpdate(*st, ui);
+  }
+  std::thread([st, schema_id = std::move(schema_id), enable, switch_after]() {
+    {
+      std::lock_guard<std::mutex> lk(st->mu);
+      auto& ids = st->cfg.enabled_schemas;
+      auto it = std::find(ids.begin(), ids.end(), schema_id);
+      if (enable) {
+        if (it == ids.end()) ids.push_back(schema_id);
+      } else {
+        const size_t remaining_supported = static_cast<size_t>(std::count_if(
+            ids.begin(), ids.end(),
+            [&](const std::string& id) { return id != schema_id; }));
+        if (remaining_supported >= 1) {
+          ids.erase(std::remove(ids.begin(), ids.end(), schema_id), ids.end());
+        }
+      }
+      SaveConfigLocked(*st);
+      if (enable && switch_after) {
+        st->cfg.active_schema = schema_id;
+      }
+      if (!ids.empty() &&
+          std::find(ids.begin(), ids.end(), st->cfg.active_schema) == ids.end()) {
+        st->cfg.active_schema = ids.front();
+      }
+      // hkrime-core requires no live sessions during deployment.
+      if (st->sess) {
+        hk_session_destroy(st->sess);
+        st->sess = nullptr;
+      }
+      hk_engine_deploy(st->engine, false);
+      RecreateSessionLocked(*st, st->cfg.active_schema);
+      if (enable && switch_after && st->sess) {
+        hk_session_select_schema(st->sess, schema_id.c_str());
+        hkrime::win::SaveActiveSchema(st->user_dir, schema_id);
+      } else {
+        hkrime::win::SaveActiveSchema(st->user_dir, st->cfg.active_schema);
+      }
+      st->menu_busy = false;
+      st->menu_busy_hint.clear();
+      st->panel_cursor = 0;
+      if (switch_after) {
+        st->active_panel = hkrime::win::PanelKind::kNone;
+        hkrime::win::CandidateUiState empty;
+        PostUiUpdate(*st, empty);
+      } else if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
+        const auto ui = BuildPanelUi(*st);
+        PostUiUpdate(*st, ui);
+      } else {
+        hkrime::win::CandidateUiState empty;
+        PostUiUpdate(*st, empty);
+      }
+    }
+  }).detach();
+}
+
+void ToggleSchemaEnable(ServerState& st, const std::string& schema_id, bool enable,
+                        bool switch_after) {
+  // Caller holds st.mu.
+  if (enable) {
+    StartSchemaToggleAsync(&st, schema_id, true, switch_after);
+    return;
+  }
+  // At least one enabled peripheral schema must remain.
+  const auto it = std::find(st.cfg.enabled_schemas.begin(), st.cfg.enabled_schemas.end(), schema_id);
+  if (it == st.cfg.enabled_schemas.end()) return;
+  if (st.cfg.enabled_schemas.size() <= 1) {
+    st.menu_busy_hint = L"至少保留一个已启用的外设方案";
+    return;
+  }
+  StartSchemaToggleAsync(&st, schema_id, false, false);
+}
+
+void CycleSwitchRow(ServerState& st, int row) {
+  switch (row) {
+    case 0: st.cfg.traditional = !st.cfg.traditional; break;
+    case 1: st.cfg.emoji = !st.cfg.emoji; break;
+    case 2: st.cfg.kaomoji = !st.cfg.kaomoji; break;
+    case 3: st.cfg.horizontal = !st.cfg.horizontal; break;
+    case 4:
+      st.cfg.page_size = (std::clamp(st.cfg.page_size, 3, 9) >= 9)
+                             ? 3
+                             : std::clamp(st.cfg.page_size, 3, 9) + 1;
+      st.page = 0;
+      st.cursor_in_page = 0;
+      break;
+    case 5:
+      if (st.cfg.comment_mode == "auto") st.cfg.comment_mode = "off";
+      else if (st.cfg.comment_mode == "off") st.cfg.comment_mode = "show";
+      else st.cfg.comment_mode = "auto";
+      break;
+    case 6: {
+      int idx = 0;
+      if (!st.cfg.inline_preedit) idx = 2;
+      else if (st.cfg.preedit_style == "composition") idx = 1;
+      idx = (idx + 1) % 3;
+      if (idx == 0) { st.cfg.inline_preedit = true; st.cfg.preedit_style = "preview"; }
+      else if (idx == 1) { st.cfg.inline_preedit = true; st.cfg.preedit_style = "composition"; }
+      else { st.cfg.inline_preedit = false; }
+      break;
+    }
+    default: break;
+  }
+  SaveConfigLocked(st);
+  ApplyRuntimeConfigLocked(st);
+}
+
+bool HandlePanelKey(ServerState& st, uint32_t kv, uint32_t mods, std::string* out_commit) {
+  if (st.menu_busy) return true;
+  st.menu_busy_hint.clear();
+  if (kv == 0xFF1Bu /* Esc */) {
+    st.active_panel = hkrime::win::PanelKind::kNone;
+    return true;
+  }
+
+  if (st.active_panel == hkrime::win::PanelKind::kHandwriting) {
+    if (kv == 0xFF08u /* Backspace */) {
+      if (st.hw_win) st.hw_win->QueueUndo();
+      return true;
+    }
+    int pick = -1;
+    if (kv == ' ' || kv == 0xFF0Du) pick = 0;
+    else if (kv >= '1' && kv <= '9') pick = static_cast<int>(kv - '1');
+    if (st.hw_win && st.hw_cands_seq != st.hw_win->CurrentSeq()) {
+      return true;
+    }
+    if (pick >= 0 && pick < static_cast<int>(st.hw_cands.size())) {
+      *out_commit = WideToUtf8(st.hw_cands[pick].text);
+      st.hw_cands.clear();
+      if (st.hw_win) st.hw_win->QueueClear();
+    }
+    return true;
+  }
+
+  if (st.active_panel == hkrime::win::PanelKind::kSymbols) {
+    if (st.symbol_cats.empty()) {
+      st.symbol_cats = hkrime::win::LoadSymbolCategories(st.user_dir);
+    }
+    if (st.symbol_cats.empty()) return true;
+    const int cat_count = static_cast<int>(st.symbol_cats.size());
+    int delta = 0;
+    if ((kv == 0xFF09 && (mods & 1u)) || kv == '[' || kv == '-' || kv == 0xFF55u) delta = -1;
+    if ((kv == 0xFF09 && !(mods & 1u)) || kv == ']' || kv == '=' || kv == 0xFF56u) delta = 1;
+    if (delta != 0) {
+      st.sym_cat = (st.sym_cat + delta + cat_count) % cat_count;
+      st.panel_cursor = 0;
+      return true;
+    }
+    const auto& items = st.symbol_cats[st.sym_cat].items;
+    const int total = static_cast<int>(items.size());
+    if (total == 0) return true;
+    const int cols = SymbolColumnsForItems(items);
+    if (kv == 0xFF53u /* Right */) { st.panel_cursor = std::min(total - 1, st.panel_cursor + 1); return true; }
+    if (kv == 0xFF51u /* Left */) { st.panel_cursor = std::max(0, st.panel_cursor - 1); return true; }
+    if (kv == 0xFF54u /* Down */) { st.panel_cursor = std::min(total - 1, st.panel_cursor + cols); return true; }
+    if (kv == 0xFF52u /* Up */) { st.panel_cursor = std::max(0, st.panel_cursor - cols); return true; }
+    int pick = -1;
+    if (kv == ' ' || kv == 0xFF0Du) pick = st.panel_cursor;
+    else if (kv >= '1' && kv <= '9') pick = static_cast<int>(kv - '1');
+    if (pick >= 0 && pick < total) {
+      *out_commit = WideToUtf8(items[pick].text);
+      st.active_panel = hkrime::win::PanelKind::kNone;
+    }
+    return true;
+  }
+
+  if (st.active_panel == hkrime::win::PanelKind::kClipboard) {
+    auto entries = CurrentClipboardEntries(st);
+    if (entries.empty()) return true;
+    const int total = static_cast<int>(entries.size());
+    st.panel_cursor = std::clamp(st.panel_cursor, 0, total - 1);
+    if (kv == 0xFF54u /* Down */ || (kv == 0xFF09 && !(mods & 1u)) || kv == ']') {
+      st.panel_cursor = std::min(total - 1, st.panel_cursor + 1);
+      return true;
+    }
+    if (kv == 0xFF52u /* Up */ || (kv == 0xFF09 && (mods & 1u)) || kv == '[') {
+      st.panel_cursor = std::max(0, st.panel_cursor - 1);
+      return true;
+    }
+    if (kv == 'p' || kv == 'P') {
+      st.clipboard->TogglePin(entries[st.panel_cursor].id);
+      st.panel_cursor = std::clamp(st.panel_cursor, 0,
+                                   std::max(0, static_cast<int>(CurrentClipboardEntries(st).size()) - 1));
+      return true;
+    }
+    if (kv == 0xFFFFu /* Delete */ || kv == 0xFF08u /* Backspace */) {
+      st.clipboard->Delete(entries[st.panel_cursor].id);
+      st.panel_cursor = std::clamp(st.panel_cursor, 0,
+                                   std::max(0, static_cast<int>(CurrentClipboardEntries(st).size()) - 1));
+      return true;
+    }
+    int pick = -1;
+    if (kv == ' ' || kv == 0xFF0Du) pick = st.panel_cursor;
+    else if (kv >= '1' && kv <= '9') pick = static_cast<int>(kv - '1');
+    if (pick >= 0 && pick < total) {
+      *out_commit = WideToUtf8(entries[pick].text);
+      st.active_panel = hkrime::win::PanelKind::kNone;
+    }
+    return true;
+  }
+
+  if (st.active_panel == hkrime::win::PanelKind::kQuickMenu) {
+    const uint32_t left_kv = kv;
+    const bool tab_prev =
+        (kv == 0xFF09 && (mods & 1u)) || kv == 0xFF51u || left_kv == '[' ||
+        kv == 0xFF55u;
+    const bool tab_next =
+        (kv == 0xFF09 && !(mods & 1u)) || kv == 0xFF53u || kv == ']' || kv == 0xFF56u;
+    if (tab_prev || tab_next) {
+      st.menu_tab = (st.menu_tab + (tab_next ? 1 : -1) + 4) % 4;
+      st.panel_cursor = 0;
+      return true;
+    }
+    const int row_count = MenuRowCount(st);
+    if (kv == 0xFF54u /* Down */) {
+      if (row_count > 0) st.panel_cursor = std::min(row_count - 1, st.panel_cursor + 1);
+      return true;
+    }
+    if (kv == 0xFF52u /* Up */) {
+      if (row_count > 0) st.panel_cursor = std::max(0, st.panel_cursor - 1);
+      return true;
+    }
+    const bool is_enter = (kv == 0xFF0Du);
+    const bool is_space = (kv == ' ');
+    const bool is_digit = (kv >= '1' && kv <= '9');
+    if (is_enter || is_space || is_digit) {
+      int pick = -1;
+      if (is_digit) pick = static_cast<int>(kv - '1');
+      else pick = st.panel_cursor;
+      if (pick < 0 || pick >= row_count) return true;
+      switch (static_cast<MenuTab>(st.menu_tab)) {
+        case MenuTab::kSchema: {
+          const auto rows = GetMenuSchemaRows(st.engine, st.cfg);
+          if (pick >= static_cast<int>(rows.size())) return true;
+          const auto& r = rows[pick];
+          if (is_space) {
+            if (r.enabled) {
+              int enabled_count = 0;
+              for (const auto& x : rows) if (x.enabled) ++enabled_count;
+              if (enabled_count <= 1) {
+                st.menu_busy_hint = L"至少保留一个已启用的外设方案";
+                return true;
+              }
+            }
+            ToggleSchemaEnable(st, r.id, !r.enabled, false);
+          } else {
+            if (r.enabled) {
+              if (st.sess && hk_session_select_schema(st.sess, r.id.c_str())) {
+                st.cfg.active_schema = r.id;
+                ApplyRuntimeConfigLocked(st);
+                hkrime::win::SaveActiveSchema(st.user_dir, r.id);
+                st.active_panel = hkrime::win::PanelKind::kNone;
+              }
+            } else {
+              ToggleSchemaEnable(st, r.id, true, true);
+            }
+          }
+          return true;
+        }
+        case MenuTab::kSwitch:
+          CycleSwitchRow(st, pick);
+          return true;
+        case MenuTab::kTheme: {
+          const auto rows = GetMenuThemeRows(st.user_dir);
+          if (pick >= static_cast<int>(rows.size())) return true;
+          st.cfg.color_scheme = rows[pick].first;
+          SaveConfigLocked(st);
+          return true;
+        }
+        case MenuTab::kGuide: {
+          const auto& guide = GetMenuGuideRows();
+          if (pick == static_cast<int>(guide.size()) - 1 && st.host_hwnd) {
+            ::PostMessageW(st.host_hwnd, hkrime::win::kWmOpenSettings, 0, 0);
+            st.active_panel = hkrime::win::PanelKind::kNone;
+          }
+          return true;
+        }
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 void HandleClient(HANDLE pipe, ServerState& st) {
@@ -108,12 +884,18 @@ void HandleClient(HANDLE pipe, ServerState& st) {
     std::string commit_text;
     std::string preedit;
     bool handled = false;
+    bool panel_open = false;
     hkrime::win::CandidateUiState ui;
 
     {
       std::lock_guard<std::mutex> lk(st.mu);
       const auto op = static_cast<hkrime::win::OpCode>(req.opcode);
+      const uint32_t page_size = static_cast<uint32_t>(std::clamp(st.cfg.page_size, 3, 9));
+
       if (op == hkrime::win::OpCode::kPing) {
+        handled = true;
+      } else if (op == hkrime::win::OpCode::kSetAsciiMode) {
+        st.ascii_mode = (req.arg0 != 0);
         handled = true;
       } else if (op == hkrime::win::OpCode::kUpdateCaret) {
         st.last_caret.left = static_cast<LONG>(req.arg0);
@@ -130,124 +912,229 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           }
         }
         handled = true;
+      } else if (op == hkrime::win::OpCode::kOpenPanel) {
+        RememberTargetHelperLocked(st, req.client_id, req.arg1);
+        const auto kind = static_cast<hkrime::win::PanelKind>(req.arg0);
+        if (kind == hkrime::win::PanelKind::kSettings) {
+          st.active_panel = hkrime::win::PanelKind::kNone;
+          if (st.host_hwnd) ::PostMessageW(st.host_hwnd, hkrime::win::kWmOpenSettings, 0, 0);
+        } else if (kind == hkrime::win::PanelKind::kHandwriting ||
+                   kind == hkrime::win::PanelKind::kSymbols ||
+                   kind == hkrime::win::PanelKind::kClipboard) {
+          if (st.active_panel != hkrime::win::PanelKind::kNone) {
+            st.active_panel = hkrime::win::PanelKind::kNone;
+          }
+          if (st.host_hwnd) {
+            ::PostMessageW(st.host_hwnd, kWmOpenToolPanel, static_cast<WPARAM>(kind), 1);
+          }
+        } else if (st.active_panel == kind) {
+          st.active_panel = hkrime::win::PanelKind::kNone;
+        } else {
+          if (st.sess) hk_session_reset(st.sess);
+          st.page = 0;
+          st.cursor_in_page = 0;
+          st.active_panel = kind;
+          st.panel_cursor = 0;
+          if (kind == hkrime::win::PanelKind::kQuickMenu) {
+            st.menu_tab = static_cast<int>(MenuTab::kSchema);
+          }
+        }
+        handled = true;
+        panel_open = (st.active_panel != hkrime::win::PanelKind::kNone);
+        ui = panel_open ? BuildPanelUi(st) : hkrime::win::CandidateUiState{};
+      } else if (op == hkrime::win::OpCode::kPollPendingPanel) {
+        RememberTargetHelperLocked(st, req.client_id, req.arg1);
+        handled = true;
+        panel_open = (st.active_panel != hkrime::win::PanelKind::kNone);
+        if (!st.pending_hw_commit.empty()) {
+          const int64_t age = NowMs() - st.pending_hw_commit_ms;
+          if (age < 0 || age > 60000) {
+            st.pending_hw_commit.clear();
+          } else if (req.arg0 != 0) {
+            commit_text = std::move(st.pending_hw_commit);
+            st.pending_hw_commit.clear();
+          }
+        }
       } else if (st.sess) {
-        // Query current composing state before dispatching navigation keys.
-        const HkSnapshot* cur = hk_session_snapshot(st.sess, 64);
-        const bool composing = cur && ((cur->preedit && cur->preedit[0] != '\0') ||
-                                       cur->num_candidates > 0);
-        const uint32_t total_cands = cur ? cur->num_candidates : 0;
-
         if (op == hkrime::win::OpCode::kFocusOut) {
           hk_session_reset(st.sess);
+          st.active_panel = hkrime::win::PanelKind::kNone;
           st.page = 0;
           st.cursor_in_page = 0;
           handled = true;
         } else if (op == hkrime::win::OpCode::kFocusIn) {
+          RememberTargetHelperLocked(st, req.client_id, req.arg0);
           handled = true;
-        } else if (op == hkrime::win::OpCode::kSelectCandidate) {
-          handled = hk_session_select_candidate(st.sess, req.arg0);
-          st.page = 0;
-          st.cursor_in_page = 0;
-        } else if (op == hkrime::win::OpCode::kSwitchSchema) {
-          if (!payload.empty()) {
-            handled = hk_session_select_schema(st.sess, payload.c_str());
-          } else if (st.engine) {
-            const uint32_t n = hk_engine_schema_count(st.engine);
-            if (n > 0) {
-              st.schema_idx = (st.schema_idx + 1) % n;
-              const char* sid = hk_engine_schema_id(st.engine, st.schema_idx);
-              if (sid) handled = hk_session_select_schema(st.sess, sid);
-            }
-          }
-          st.page = 0;
-          st.cursor_in_page = 0;
-        } else if (op == hkrime::win::OpCode::kKeyEvent) {
-          const uint32_t kv = req.arg0;
-          const uint32_t mods = req.arg1;
-          // Navigation keys when composing: Up/Down highlight, -/=/PgUp/PgDn page, Space/1-5 select.
-          if (composing && kv == 0xFF54u /* Down */) {
-            const uint32_t page_start = st.page * kPageSize;
-            const uint32_t page_len = (total_cands > page_start)
-                                          ? std::min(kPageSize, total_cands - page_start)
-                                          : 0;
-            if (page_len > 0) st.cursor_in_page = (st.cursor_in_page + 1) % page_len;
-            handled = true;
-          } else if (composing && kv == 0xFF52u /* Up */) {
-            const uint32_t page_start = st.page * kPageSize;
-            const uint32_t page_len = (total_cands > page_start)
-                                          ? std::min(kPageSize, total_cands - page_start)
-                                          : 0;
-            if (page_len > 0) {
-              st.cursor_in_page = (st.cursor_in_page + page_len - 1) % page_len;
-            }
-            handled = true;
-          } else if (composing && (kv == '=' || kv == 0xFF56u /* PgDn */)) {
-            if ((st.page + 1) * kPageSize < total_cands) {
-              ++st.page;
-              st.cursor_in_page = 0;
-            }
-            handled = true;
-          } else if (composing && (kv == '-' || kv == 0xFF55u /* PgUp */)) {
-            if (st.page > 0) {
-              --st.page;
-              st.cursor_in_page = 0;
-            }
-            handled = true;
-          } else if (composing && kv == ' ') {
-            const uint32_t pick = st.page * kPageSize + st.cursor_in_page;
-            handled = hk_session_select_candidate(st.sess, pick);
+        } else if (op == hkrime::win::OpCode::kKeyEvent &&
+                   st.active_panel != hkrime::win::PanelKind::kNone) {
+          handled = HandlePanelKey(st, req.arg0, req.arg1, &commit_text);
+          panel_open = (st.active_panel != hkrime::win::PanelKind::kNone);
+          ui = panel_open ? BuildPanelUi(st) : hkrime::win::CandidateUiState{};
+        } else {
+          const HkSnapshot* cur = hk_session_snapshot(st.sess, kMaxSnapshotCandidates);
+          const bool composing = cur && ((cur->preedit && cur->preedit[0] != '\0') ||
+                                         cur->num_candidates > 0);
+          const uint32_t total_cands = cur ? cur->num_candidates : 0;
+
+          if (op == hkrime::win::OpCode::kSelectCandidate) {
+            handled = hk_session_select_candidate(st.sess, req.arg0);
             st.page = 0;
             st.cursor_in_page = 0;
-          } else if (composing && kv >= '1' && kv <= '0' + kPageSize && mods == 0) {
-            const uint32_t pick = st.page * kPageSize + (kv - '1');
-            if (pick < total_cands) {
-              handled = hk_session_select_candidate(st.sess, pick);
+          } else if (op == hkrime::win::OpCode::kSwitchSchema) {
+            if (!payload.empty()) {
+              if (hk_session_select_schema(st.sess, payload.c_str())) {
+                st.cfg.active_schema = payload;
+                ApplyRuntimeConfigLocked(st);
+                hkrime::win::SaveActiveSchema(st.user_dir, payload);
+                handled = true;
+              }
+            } else if (!st.cfg.enabled_schemas.empty()) {
+              auto it = std::find(st.cfg.enabled_schemas.begin(), st.cfg.enabled_schemas.end(),
+                                  st.cfg.active_schema);
+              const size_t next = (it == st.cfg.enabled_schemas.end())
+                                      ? 0
+                                      : (static_cast<size_t>(it - st.cfg.enabled_schemas.begin()) + 1) %
+                                            st.cfg.enabled_schemas.size();
+              const std::string& sid = st.cfg.enabled_schemas[next];
+              if (hk_session_select_schema(st.sess, sid.c_str())) {
+                st.cfg.active_schema = sid;
+                ApplyRuntimeConfigLocked(st);
+                hkrime::win::SaveActiveSchema(st.user_dir, sid);
+                handled = true;
+              }
+            }
+            st.page = 0;
+            st.cursor_in_page = 0;
+          } else if (op == hkrime::win::OpCode::kKeyEvent) {
+            const uint32_t kv = req.arg0;
+            const uint32_t mods = req.arg1;
+            const bool is_horiz = st.cfg.horizontal;
+            const auto slice = hkrime::win::policy::SlicePage(
+                total_cands, page_size, st.page, st.cursor_in_page, cur && cur->has_more);
+
+            const bool is_delete_candidate = composing && kv == 0xFFFFu && (mods & 0x5u);
+            const bool is_digit = composing && kv >= '1' && kv <= '9' && mods == 0;
+            const bool is_space = composing && kv == ' ';
+            const bool next_page = composing &&
+                                   (kv == '=' || kv == ']' || kv == 0xFF56u ||
+                                    (is_horiz ? kv == 0xFF54u : kv == 0xFF53u));
+            const bool prev_page = composing &&
+                                   (kv == '-' || kv == '[' || kv == 0xFF55u ||
+                                    (is_horiz ? kv == 0xFF52u : kv == 0xFF51u));
+            const bool next_cand = composing &&
+                                   (is_horiz ? kv == 0xFF53u : kv == 0xFF54u);
+            const bool prev_cand = composing &&
+                                   (is_horiz ? kv == 0xFF51u : kv == 0xFF52u);
+
+            if (is_delete_candidate) {
+              if (cur) {
+                const uint32_t idx = slice.page_no * page_size + slice.highlighted_slot;
+                if (idx < cur->num_candidates) {
+                  const HkCandidate& c = cur->candidates[idx];
+                  if (c.reading && c.raw_text) {
+                    hk_session_delete_candidate(st.sess, c.reading, c.raw_text);
+                  }
+                }
+              }
               st.page = 0;
               st.cursor_in_page = 0;
-            } else {
               handled = true;
+            } else if (is_digit) {
+              const uint32_t slot = kv - '1';
+              const uint32_t pick = slice.page_no * page_size + slot;
+              if (slot < page_size && pick < total_cands) {
+                handled = hk_session_select_candidate(st.sess, pick);
+              }
+              st.page = 0;
+              st.cursor_in_page = 0;
+            } else if (is_space) {
+              if (total_cands > 0) {
+                const uint32_t pick = slice.page_no * page_size + slice.highlighted_slot;
+                handled = hk_session_select_candidate(st.sess, pick);
+              }
+              st.page = 0;
+              st.cursor_in_page = 0;
+            } else if (next_cand || prev_cand) {
+              if (total_cands > 0) {
+                const auto moved = hkrime::win::policy::MoveHighlight(
+                    total_cands, page_size, slice.page_no, slice.highlighted_slot,
+                    prev_cand ? -1 : 1);
+                st.page = moved.first;
+                st.cursor_in_page = moved.second;
+              }
+              handled = true;
+            } else if (next_page) {
+              st.page = hkrime::win::policy::NextPage(total_cands, page_size, slice.page_no);
+              st.cursor_in_page = 0;
+              handled = true;
+            } else if (prev_page) {
+              st.page = hkrime::win::policy::PrevPage(slice.page_no);
+              st.cursor_in_page = 0;
+              handled = true;
+            } else {
+              handled = hk_session_key_event(st.sess, kv, mods);
+              st.page = 0;
+              st.cursor_in_page = 0;
             }
-          } else {
-            handled = hk_session_key_event(st.sess, kv, mods);
-            st.page = 0;
-            st.cursor_in_page = 0;
           }
-        }
 
-        if (const HkSnapshot* snap = hk_session_snapshot(st.sess, 64)) {
-          if (snap->commit_text) commit_text = snap->commit_text;
-          if (snap->preedit) preedit = snap->preedit;
-          const bool now_composing = !preedit.empty() || snap->num_candidates > 0;
-          if (now_composing) resp.flags |= hkrime::win::kRespComposing;
-          resp.candidate_count = snap->num_candidates;
+          if (const HkSnapshot* snap = hk_session_snapshot(st.sess, kMaxSnapshotCandidates)) {
+            if (snap->commit_text) commit_text = snap->commit_text;
+            const std::string raw_pre = snap->preedit ? snap->preedit : "";
+            const bool now_composing = !raw_pre.empty() || snap->num_candidates > 0;
+            if (now_composing) resp.flags |= hkrime::win::kRespComposing;
+            resp.candidate_count = snap->num_candidates;
 
-          ui.visible = now_composing;
-          ui.preedit = Utf8ToWide(preedit);
-          ui.caret_rect = st.last_caret;
-          const uint32_t start = st.page * kPageSize;
-          const uint32_t end = std::min(snap->num_candidates, start + kPageSize);
-          for (uint32_t i = start; i < end; ++i) {
-            hkrime::win::CandidateDisplayItem item;
-            if (snap->candidates[i].display_text) {
-              item.text = Utf8ToWide(snap->candidates[i].display_text);
+            if (now_composing && st.cfg.inline_preedit) {
+              if (st.cfg.preedit_style == "preview" && snap->num_candidates > 0 &&
+                  snap->candidates[0].display_text) {
+                preedit = snap->candidates[0].display_text;
+              } else {
+                preedit = raw_pre;
+              }
             }
-            if (snap->candidates[i].comment) {
-              item.comment = Utf8ToWide(snap->candidates[i].comment);
+
+            const auto slice = hkrime::win::policy::SlicePage(
+                snap->num_candidates, page_size, st.page, st.cursor_in_page, snap->has_more);
+            ui.visible = now_composing && st.active_panel == hkrime::win::PanelKind::kNone;
+            ui.panel = hkrime::win::PanelKind::kNone;
+            ui.horizontal = st.cfg.horizontal;
+            ui.comment_mode = st.cfg.comment_mode;
+            ui.palette = hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
+            ui.preedit = Utf8ToWide(raw_pre);
+            ui.caret_rect = st.last_caret;
+            const uint32_t page_count =
+                snap->num_candidates == 0
+                    ? 1
+                    : (snap->num_candidates + page_size - 1) / page_size;
+            if (page_count > 1) {
+              ui.page_label = L"‹ " + std::to_wstring(slice.page_no + 1) + L"/" +
+                              std::to_wstring(page_count) + L" ›";
             }
-            ui.items.push_back(std::move(item));
+            for (uint32_t i = slice.start_index; i < slice.end_exclusive; ++i) {
+              hkrime::win::CandidateDisplayItem item;
+              if (snap->candidates[i].display_text) {
+                item.text = Utf8ToWide(snap->candidates[i].display_text);
+              }
+              if (snap->candidates[i].comment) {
+                item.comment = Utf8ToWide(snap->candidates[i].comment);
+              }
+              ui.items.push_back(std::move(item));
+            }
+            ui.highlighted = static_cast<int>(slice.highlighted_slot);
           }
-          ui.highlighted = static_cast<int>(
-              std::min<uint32_t>(st.cursor_in_page, ui.items.empty() ? 0u : static_cast<uint32_t>(ui.items.size() - 1)));
         }
       }
     }
 
-    if (static_cast<hkrime::win::OpCode>(req.opcode) != hkrime::win::OpCode::kPing &&
-        static_cast<hkrime::win::OpCode>(req.opcode) != hkrime::win::OpCode::kUpdateCaret) {
+    const auto op = static_cast<hkrime::win::OpCode>(req.opcode);
+    if (op != hkrime::win::OpCode::kPing && op != hkrime::win::OpCode::kUpdateCaret &&
+        op != hkrime::win::OpCode::kSetAsciiMode &&
+        op != hkrime::win::OpCode::kPollPendingPanel) {
       PostUiUpdate(st, ui);
     }
-
     if (handled) resp.flags |= hkrime::win::kRespHandled;
+    if (panel_open) resp.flags |= hkrime::win::kRespPanelOpen;
     resp.commit_bytes = static_cast<uint32_t>(commit_text.size());
     resp.preedit_bytes = static_cast<uint32_t>(preedit.size());
 
@@ -278,7 +1165,6 @@ void PipeServerThread(ServerState* st) {
     const BOOL connected =
         ::ConnectNamedPipe(pipe, nullptr) || ::GetLastError() == ERROR_PIPE_CONNECTED;
     if (connected) {
-      // Spawn per-client thread so multiple apps (Notepad, Edge, VS Code) can stay connected.
       std::thread([pipe, st]() {
         HandleClient(pipe, *st);
         ::FlushFileBuffers(pipe);
@@ -291,33 +1177,439 @@ void PipeServerThread(ServerState* st) {
   }
 }
 
+struct HostContext {
+  ServerState* st = nullptr;
+  hkrime::win::SettingsWindow* settings = nullptr;
+  hkrime::win::HandwritingWindow* handwriting = nullptr;
+  hkrime::win::ToolPanelWindow* symbols_window = nullptr;
+  hkrime::win::ToolPanelWindow* clipboard_window = nullptr;
+  HWND last_non_hkrime_fg = nullptr;
+  NOTIFYICONDATAW nid{};
+  bool tray_added = false;
+};
+
+void ShowToolWindow(HostContext* ctx, hkrime::win::PanelKind kind, bool toggle = false) {
+  if (!ctx || !ctx->st) return;
+  if (toggle) {
+    if (kind == hkrime::win::PanelKind::kHandwriting && ctx->handwriting &&
+        ctx->handwriting->visible()) {
+      ctx->handwriting->Hide();
+      return;
+    }
+    if (kind == hkrime::win::PanelKind::kSymbols && ctx->symbols_window &&
+        ctx->symbols_window->visible()) {
+      ctx->symbols_window->Hide();
+      return;
+    }
+    if (kind == hkrime::win::PanelKind::kClipboard && ctx->clipboard_window &&
+        ctx->clipboard_window->visible()) {
+      ctx->clipboard_window->Hide();
+      return;
+    }
+  }
+  ServerState& st = *ctx->st;
+  hkrime::win::ThemePalette palette =
+      hkrime::win::ResolveThemePalette("default", "auto");
+  bool dark = false;
+  bool model_ready = false;
+  bool close_popup = false;
+  std::string user_dir;
+  {
+    std::lock_guard<std::mutex> lk(st.mu);
+    palette = hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
+    dark = palette.is_dark;
+    user_dir = st.user_dir;
+    if (st.active_panel != hkrime::win::PanelKind::kNone) {
+      st.active_panel = hkrime::win::PanelKind::kNone;
+      close_popup = true;
+    }
+    if (kind == hkrime::win::PanelKind::kHandwriting) {
+      EnsureHwModelLocked(st);
+      model_ready = st.hw != nullptr;
+    }
+  }
+  if (close_popup) PostUiUpdate(st, hkrime::win::CandidateUiState{});
+  if (kind == hkrime::win::PanelKind::kHandwriting && ctx->handwriting) {
+    ctx->handwriting->Show(palette, dark, model_ready);
+  } else if (kind == hkrime::win::PanelKind::kSymbols && ctx->symbols_window) {
+    ctx->symbols_window->Show(user_dir, palette, dark);
+  } else if (kind == hkrime::win::PanelKind::kClipboard && ctx->clipboard_window) {
+    ctx->clipboard_window->Show(user_dir, palette, dark);
+  }
+}
+
+void OpenSettingsDialog(HostContext* ctx, int initial_page = -1) {
+  if (!ctx || !ctx->st || !ctx->settings) return;
+  ServerState* st = ctx->st;
+  hkrime::win::ReloadUserThemes(st->user_dir);
+  hkrime::win::SettingsCallbacks cb;
+  cb.get_config = [st]() {
+    std::lock_guard<std::mutex> lk(st->mu);
+    return st->cfg;
+  };
+  cb.list_schemas = [st]() {
+    std::lock_guard<std::mutex> lk(st->mu);
+    std::vector<hkrime::win::SchemaListEntry> out;
+    if (!st->engine) return out;
+    const uint32_t n = hk_engine_schema_count(st->engine);
+    for (uint32_t i = 0; i < n; ++i) {
+      const char* sid = hk_engine_schema_id(st->engine, i);
+      if (!sid || !*sid) continue;
+      const char* sname = hk_engine_schema_name(st->engine, i);
+      hkrime::win::SchemaListEntry e;
+      e.id = sid;
+      e.name = (sname && *sname) ? Utf8ToWide(sname) : Utf8ToWide(sid);
+      e.enabled = std::find(st->cfg.enabled_schemas.begin(), st->cfg.enabled_schemas.end(), e.id) !=
+                  st->cfg.enabled_schemas.end();
+      e.active = (st->cfg.active_schema == e.id);
+      e.support_level = static_cast<int>(hk_engine_schema_desktop_support(st->engine, i));
+      out.push_back(std::move(e));
+    }
+    return out;
+  };
+  cb.apply_config = [st](const hkrime::win::AppConfig& next) {
+    std::lock_guard<std::mutex> lk(st->mu);
+    st->cfg = next;
+    hkrime::win::SaveAppConfig(st->user_dir, st->cfg);
+    if (st->sess && !st->cfg.active_schema.empty()) {
+      hk_session_select_schema(st->sess, st->cfg.active_schema.c_str());
+    }
+    if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
+      const auto ui = BuildPanelUi(*st);
+      PostUiUpdate(*st, ui);
+    }
+    ApplyRuntimeConfigLocked(*st);
+    {
+      std::lock_guard<std::mutex> ulk(st->ui_mu);
+      if (st->pending_ui.visible) {
+        st->pending_ui.palette = hkrime::win::ResolveThemePalette(st->cfg.color_scheme, st->cfg.color_mode);
+        st->pending_ui.horizontal = st->cfg.horizontal;
+        st->pending_ui.comment_mode = st->cfg.comment_mode;
+        if (st->ui_hwnd) ::PostMessageW(st->ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
+      }
+    }
+  };
+  cb.apply_theme = [st](const std::string& scheme, const std::string& mode) {
+    std::lock_guard<std::mutex> lk(st->mu);
+    hkrime::win::AppConfig disk = hkrime::win::LoadAppConfig(st->user_dir, st->engine);
+    disk.color_scheme = scheme;
+    disk.color_mode = mode;
+    hkrime::win::SaveAppConfig(st->user_dir, disk);
+    st->cfg.color_scheme = scheme;
+    st->cfg.color_mode = mode;
+    {
+      std::lock_guard<std::mutex> ulk(st->ui_mu);
+      st->pending_ui.palette = hkrime::win::ResolveThemePalette(scheme, mode);
+      if (st->pending_ui.visible && st->ui_hwnd) {
+        ::PostMessageW(st->ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
+      }
+    }
+  };
+  cb.select_active_schema = [st](const std::string& sid) {
+    std::lock_guard<std::mutex> lk(st->mu);
+    if (st->sess && hk_session_select_schema(st->sess, sid.c_str())) {
+      st->cfg.active_schema = sid;
+      ApplyRuntimeConfigLocked(*st);
+      hkrime::win::SaveActiveSchema(st->user_dir, sid);
+    }
+  };
+  cb.trigger_deploy = [st]() {
+    std::lock_guard<std::mutex> lk(st->mu);
+    if (st->sess) {
+      hk_session_destroy(st->sess);
+      st->sess = nullptr;
+    }
+    hk_engine_deploy(st->engine, true);
+    st->cfg = hkrime::win::LoadAppConfig(st->user_dir, st->engine);
+    RecreateSessionLocked(*st, st->cfg.active_schema);
+  };
+  cb.get_user_dir_w = [st]() { return Utf8ToWide(st->user_dir); };
+
+  ctx->settings->Show(st->hinst, std::move(cb), initial_page);
+}
+
+LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  auto* ctx = reinterpret_cast<HostContext*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+    ctx = static_cast<HostContext*>(cs->lpCreateParams);
+    ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
+    return TRUE;
+  }
+  if (!ctx) return ::DefWindowProcW(hwnd, msg, wp, lp);
+
+  switch (msg) {
+    case WM_CLIPBOARDUPDATE: {
+      if (::OpenClipboard(hwnd)) {
+        HANDLE h = ::GetClipboardData(CF_UNICODETEXT);
+        if (h) {
+          if (const auto* w = static_cast<const wchar_t*>(::GlobalLock(h))) {
+            {
+              std::lock_guard<std::mutex> lk(ctx->st->mu);
+              if (ctx->st->clipboard) ctx->st->clipboard->Record(w, NowMs());
+            }
+            ::GlobalUnlock(h);
+          }
+        }
+        ::CloseClipboard();
+      }
+      if (ctx->clipboard_window && ctx->clipboard_window->visible()) {
+        std::vector<hkrime::win::ClipboardEntry> entries;
+        {
+          std::lock_guard<std::mutex> lk(ctx->st->mu);
+          if (ctx->st->clipboard) entries = ctx->st->clipboard->Entries();
+        }
+        ctx->clipboard_window->SetClipboardEntries(std::move(entries));
+      }
+      return 0;
+    }
+    case hkrime::win::kWmOpenSettings:
+      OpenSettingsDialog(ctx, -1);
+      return 0;
+    case kWmOpenOnboarding:
+      OpenSettingsDialog(ctx, 4);
+      return 0;
+    case kWmOpenToolPanel:
+      ShowToolWindow(ctx, static_cast<hkrime::win::PanelKind>(wp), lp != 0);
+      return 0;
+    case kWmScheduleCommitFallback:
+      ::SetTimer(hwnd, kTimerCommitFallback, kCommitFallbackDelayMs, nullptr);
+      return 0;
+    case WM_TIMER:
+      if (wp == kTimerCommitFallback) {
+        ::KillTimer(hwnd, kTimerCommitFallback);
+        const HWND fg = ::GetForegroundWindow();
+        if (!IsNonInputShellWindow(fg)) {
+          std::string leftover;
+          {
+            std::lock_guard<std::mutex> lk(ctx->st->mu);
+            if (!ctx->st->pending_hw_commit.empty()) {
+              leftover = std::move(ctx->st->pending_hw_commit);
+              ctx->st->pending_hw_commit.clear();
+            }
+          }
+          if (!leftover.empty()) {
+            SendUnicodeFallback(Utf8ToWide(leftover));
+          }
+        }
+        return 0;
+      }
+      return ::DefWindowProcW(hwnd, msg, wp, lp);
+    case hkrime::win::kWmCandidateAction: {
+      // Reserved for candidate-window tab click / wheel actions.
+      return 0;
+    }
+    case hkrime::win::kWmTrayIcon: {
+      if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+        OpenSettingsDialog(ctx);
+      } else if (lp == WM_RBUTTONUP) {
+        HWND prev_fg = ::GetForegroundWindow();
+        if (!IsNonInputShellWindow(prev_fg)) {
+          ctx->last_non_hkrime_fg = prev_fg;
+        }
+        HMENU menu = ::CreatePopupMenu();
+        ::AppendMenuW(menu, MF_STRING, kMenuHandwriting, L"手写输入\tCtrl+Shift+;");
+        ::AppendMenuW(menu, MF_STRING, kMenuSymbols, L"符号与表情\tCtrl+Shift+,");
+        ::AppendMenuW(menu, MF_STRING, kMenuClipboard, L"剪切板历史\tCtrl+Shift+.");
+        ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        ::AppendMenuW(menu, MF_STRING, kMenuOpenSettings, L"HKRIME 设置…");
+        ::AppendMenuW(menu, MF_STRING, kMenuOpenDir, L"打开配置目录");
+        ::AppendMenuW(menu, MF_STRING, kMenuDeploy, L"重新部署词典");
+        ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        ::AppendMenuW(menu, MF_STRING, kMenuExit, L"退出 HKRIME 后台服务");
+        POINT pt{};
+        ::GetCursorPos(&pt);
+        ::SetForegroundWindow(hwnd);
+        ::TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+        ::DestroyMenu(menu);
+      }
+      return 0;
+    }
+    case WM_COMMAND: {
+      const UINT id = LOWORD(wp);
+      if (id == kMenuHandwriting || id == kMenuSymbols || id == kMenuClipboard) {
+        if (ctx->last_non_hkrime_fg && ::IsWindow(ctx->last_non_hkrime_fg) &&
+            ::IsWindowVisible(ctx->last_non_hkrime_fg)) {
+          ::SetForegroundWindow(ctx->last_non_hkrime_fg);
+        }
+        const auto kind = (id == kMenuHandwriting) ? hkrime::win::PanelKind::kHandwriting
+                        : (id == kMenuSymbols)     ? hkrime::win::PanelKind::kSymbols
+                                                   : hkrime::win::PanelKind::kClipboard;
+        ShowToolWindow(ctx, kind, false);
+        return 0;
+      } else if (id == kMenuOpenSettings) {
+        OpenSettingsDialog(ctx);
+      } else if (id == kMenuOpenDir) {
+        std::wstring dir = Utf8ToWide(ctx->st->user_dir);
+        ::ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      } else if (id == kMenuDeploy) {
+        std::lock_guard<std::mutex> lk(ctx->st->mu);
+        if (ctx->st->sess) { hk_session_destroy(ctx->st->sess); ctx->st->sess = nullptr; }
+        hk_engine_deploy(ctx->st->engine, true);
+        ctx->st->cfg = hkrime::win::LoadAppConfig(ctx->st->user_dir, ctx->st->engine);
+        RecreateSessionLocked(*ctx->st, ctx->st->cfg.active_schema);
+      } else if (id == kMenuExit) {
+        ::PostQuitMessage(0);
+      }
+      return 0;
+    }
+    default:
+      return ::DefWindowProcW(hwnd, msg, wp, lp);
+  }
+}
+
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
-  // Single-instance mutex per Windows session.
+int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
+  const std::wstring cmd_w = cmdline ? std::wstring(cmdline) : std::wstring();
+  const bool want_settings = (cmd_w.find(L"--settings") != std::wstring::npos);
+  const bool want_onboarding = (cmd_w.find(L"--onboarding") != std::wstring::npos);
+
   DWORD sid = 0;
   ::ProcessIdToSessionId(::GetCurrentProcessId(), &sid);
   const std::wstring mtx_name = L"Local\\HkrimeServer-s" + std::to_wstring(sid);
   HANDLE mtx = ::CreateMutexW(nullptr, TRUE, mtx_name.c_str());
   if (!mtx || ::GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (want_onboarding || want_settings) {
+      if (HWND existing = ::FindWindowW(kTrayWndClass, nullptr)) {
+        ::PostMessageW(existing,
+                       want_onboarding ? kWmOpenOnboarding : hkrime::win::kWmOpenSettings,
+                       0, 0);
+      }
+    }
     if (mtx) ::CloseHandle(mtx);
     return 0;
   }
 
   ServerState st;
-  const std::string user_dir = ResolveUserDir();
-  st.engine = hk_engine_create(user_dir.c_str(), user_dir.c_str());
+  st.hinst = hinst;
+  st.wm_commit_ready = ::RegisterWindowMessageW(hkrime::win::kCommitReadyMessageName);
+  st.user_dir = ResolveUserDir();
+
+  // First-run bootstrap: if user data directory has no schemas yet, copy bundled data/ next to exe.
+  bool first_run_needed = false;
+  {
+    std::error_code ec;
+    const std::filesystem::path hakka_schema =
+        std::filesystem::path(st.user_dir) / "schemas" / "hakka.toml";
+    const std::filesystem::path onboarded_flag =
+        std::filesystem::path(st.user_dir) / ".onboarded";
+    if (!std::filesystem::is_regular_file(hakka_schema, ec)) {
+      hkrime::win::InstallBundledDataToUserDir(st.user_dir);
+      first_run_needed = true;
+    } else if (!std::filesystem::is_regular_file(onboarded_flag, ec)) {
+      const bool has_hakka_klm = std::filesystem::is_regular_file(
+          std::filesystem::path(st.user_dir) / "models" / "hakka.klm", ec);
+      if (!has_hakka_klm || !hkrime::win::IsTsfRegistered()) {
+        first_run_needed = true;
+      }
+    }
+  }
+
+  st.engine = hk_engine_create(st.user_dir.c_str(), st.user_dir.c_str());
   if (!st.engine) {
     ::CloseHandle(mtx);
     return 1;
   }
   hk_engine_deploy(st.engine, false);
-  st.sess = hk_session_create(st.engine, "hakka");
+  st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
+  st.sess = hk_session_create(st.engine, st.cfg.active_schema.c_str());
   if (!st.sess) st.sess = hk_session_create(st.engine, nullptr);
+  hkrime::win::ApplyConfigToSession(st.sess, st.cfg, st.cfg.active_schema, st.private_mode);
+  st.symbol_cats = hkrime::win::LoadSymbolCategories(st.user_dir);
+  st.clipboard = std::make_unique<hkrime::win::ClipboardStore>(
+      (std::filesystem::path(st.user_dir) / "clipboard_history.tsv").string());
+  st.clipboard->Load();
 
   hkrime::win::CandidateWindow cand_win;
   cand_win.Create(hinst);
   st.ui_hwnd = cand_win.hwnd();
+
+  hkrime::win::SettingsWindow settings_win;
+  hkrime::win::HandwritingWindow hw_win;
+  hw_win.Create(hinst);
+  {
+    hkrime::win::HandwritingCallbacks cb;
+    cb.recognize = [&st](const std::vector<std::vector<hkrime::win::HandwritingPoint>>& strokes,
+                         int seq) { StartHandwritingRecognition(st, strokes, seq); };
+    cb.commit = [&st](const std::wstring& text) { QueuePendingCommit(st, text); };
+    cb.closed = []() {};
+    hw_win.SetCallbacks(std::move(cb));
+  }
+  st.hw_win = &hw_win;
+
+  hkrime::win::ToolPanelWindow symbols_win(hkrime::win::ToolPanelMode::kSymbols);
+  symbols_win.Create(hinst, L"符号与表情");
+  {
+    hkrime::win::ToolPanelCallbacks cb;
+    cb.commit = [&st](const std::wstring& text) { QueuePendingCommit(st, text); };
+    cb.closed = []() {};
+    symbols_win.SetCallbacks(std::move(cb));
+  }
+
+  hkrime::win::ToolPanelWindow clipboard_win(hkrime::win::ToolPanelMode::kClipboard);
+  clipboard_win.Create(hinst, L"剪切板历史");
+  {
+    hkrime::win::ToolPanelCallbacks cb;
+    cb.commit = [&st](const std::wstring& text) { QueuePendingCommit(st, text); };
+    cb.clipboard_entries = [&st]() {
+      std::lock_guard<std::mutex> lk(st.mu);
+      if (!st.clipboard) return std::vector<hkrime::win::ClipboardEntry>{};
+      return st.clipboard->Entries();
+    };
+    cb.clipboard_toggle_pin = [&st](int64_t id) {
+      std::lock_guard<std::mutex> lk(st.mu);
+      if (st.clipboard) st.clipboard->TogglePin(id);
+    };
+    cb.clipboard_remove = [&st](int64_t id) {
+      std::lock_guard<std::mutex> lk(st.mu);
+      if (st.clipboard) st.clipboard->Delete(id);
+    };
+    cb.closed = []() {};
+    clipboard_win.SetCallbacks(std::move(cb));
+  }
+
+  HostContext host_ctx;
+  host_ctx.st = &st;
+  host_ctx.settings = &settings_win;
+  host_ctx.handwriting = &hw_win;
+  host_ctx.symbols_window = &symbols_win;
+  host_ctx.clipboard_window = &clipboard_win;
+
+  WNDCLASSEXW hwc{};
+  hwc.cbSize = sizeof(hwc);
+  hwc.lpfnWndProc = &HostWndProc;
+  hwc.hInstance = hinst;
+  hwc.lpszClassName = kTrayWndClass;
+  ::RegisterClassExW(&hwc);
+
+  HWND host_hwnd = ::CreateWindowExW(
+      0, kTrayWndClass, L"HKRIME Host", 0, 0, 0, 0, 0, nullptr, nullptr, hinst, &host_ctx);
+  st.host_hwnd = host_hwnd;
+
+  if (host_hwnd) {
+    ::AddClipboardFormatListener(host_hwnd);
+    host_ctx.nid.cbSize = sizeof(host_ctx.nid);
+    host_ctx.nid.hWnd = host_hwnd;
+    host_ctx.nid.uID = kTrayIconId;
+    host_ctx.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    host_ctx.nid.uCallbackMessage = hkrime::win::kWmTrayIcon;
+    host_ctx.nid.hIcon = ::LoadIconW(hinst, MAKEINTRESOURCEW(1));
+    ::wcsncpy_s(host_ctx.nid.szTip, L"HKRIME 客语输入法（点击打开设置）", _TRUNCATE);
+    host_ctx.tray_added = (::Shell_NotifyIconW(NIM_ADD, &host_ctx.nid) != FALSE);
+    if (want_onboarding || (!want_settings && first_run_needed)) {
+      std::error_code ec;
+      const std::filesystem::path onboarded_flag =
+          std::filesystem::path(st.user_dir) / ".onboarded";
+      if (!std::filesystem::is_regular_file(onboarded_flag, ec)) {
+        FILE* fp = ::_wfopen(onboarded_flag.c_str(), L"wb");
+        if (fp) { ::fputs("1\n", fp); ::fclose(fp); }
+      }
+      ::PostMessageW(host_hwnd, kWmOpenOnboarding, 0, 0);
+    } else if (want_settings) {
+      ::PostMessageW(host_hwnd, hkrime::win::kWmOpenSettings, 0, 0);
+    }
+  }
 
   std::thread pipe_thread(PipeServerThread, &st);
   pipe_thread.detach();
@@ -337,6 +1629,20 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
     ::DispatchMessageW(&msg);
   }
 
+  if (host_ctx.tray_added) ::Shell_NotifyIconW(NIM_DELETE, &host_ctx.nid);
+  while (st.hw_workers.load() > 0) ::Sleep(10);
+  if (st.hw) {
+    hk_hw_close(st.hw);
+    st.hw = nullptr;
+  }
+  hw_win.Destroy();
+  symbols_win.Destroy();
+  clipboard_win.Destroy();
+  if (host_hwnd) {
+    ::RemoveClipboardFormatListener(host_hwnd);
+    ::DestroyWindow(host_hwnd);
+  }
+  settings_win.Close();
   cand_win.Destroy();
   if (st.sess) hk_session_destroy(st.sess);
   hk_engine_flush(st.engine);

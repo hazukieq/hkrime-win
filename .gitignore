@@ -2,6 +2,8 @@ build/
 build-*/
 out/
 dist/
+installer/stage/
+installer/dist/
 *.obj
 *.o
 *.lib
