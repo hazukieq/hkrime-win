@@ -120,6 +120,15 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         st.last_caret.top = static_cast<LONG>(req.arg1);
         st.last_caret.right = static_cast<LONG>(req.arg0 + req.arg2);
         st.last_caret.bottom = static_cast<LONG>(req.arg1 + req.arg3);
+        {
+          std::lock_guard<std::mutex> ulk(st.ui_mu);
+          if (st.pending_ui.visible) {
+            st.pending_ui.caret_rect = st.last_caret;
+            if (st.ui_hwnd) {
+              ::PostMessageW(st.ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
+            }
+          }
+        }
         handled = true;
       } else if (st.sess) {
         // Query current composing state before dispatching navigation keys.

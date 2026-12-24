@@ -26,6 +26,7 @@ add_executable(HkrimeServer WIN32
   src/server/main.cc
   src/server/candidate_window.cc
   src/server/app.manifest
+  src/res/hkrime.rc
 )
 target_include_directories(HkrimeServer PRIVATE src)
 target_link_libraries(HkrimeServer PRIVATE hkrime_core advapi32 user32 d2d1 dwrite dwmapi)
@@ -41,6 +42,7 @@ add_library(HkrimeTsf SHARED
   src/tsf/dll_main.cc
   src/tsf/text_service.cc
   src/tsf/hkrime_tsf.def
+  src/res/hkrime.rc
 )
 target_include_directories(HkrimeTsf PRIVATE src)
 target_link_libraries(HkrimeTsf PRIVATE ole32 oleaut32 advapi32 user32)
