@@ -21,7 +21,7 @@ endif()
 set(HKRIME_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${HKRIME_CORE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/hkrime-core" EXCLUDE_FROM_ALL)
 
-# 1. HkrimeServer.exe: standalone background engine + Direct2D candidate/panel UI + Settings + Tray
+# 1. HkrimeServer.exe: lean background engine + Direct2D candidate/panel UI + Tray
 set(SYMBOL_RES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/res/symbols")
 configure_file(src/res/symbols.rc.in "${CMAKE_CURRENT_BINARY_DIR}/symbols.rc" @ONLY)
 add_executable(HkrimeServer WIN32
@@ -35,7 +35,6 @@ add_executable(HkrimeServer WIN32
   src/server/candidate_window.cc
   src/server/handwriting_window.cc
   src/server/tool_panel_window.cc
-  src/server/settings_window.cc
   src/server/app.manifest
   src/res/hkrime.rc
   "${CMAKE_CURRENT_BINARY_DIR}/symbols.rc"
@@ -45,13 +44,45 @@ target_include_directories(HkrimeServer PRIVATE
   "${HKRIME_CORE_DIR}/third_party"
 )
 target_link_libraries(HkrimeServer PRIVATE
-  hkrime_core advapi32 user32 gdi32 shell32 comctl32 d2d1 dwrite dwmapi winhttp bcrypt
+  hkrime_core advapi32 user32 gdi32 shell32 comctl32 d2d1 d3d11 dxgi dcomp dwrite dwmapi winhttp bcrypt
 )
 target_compile_definitions(HkrimeServer PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
 )
 if(MSVC)
   target_compile_options(HkrimeServer PRIVATE /utf-8 /W3)
+endif()
+
+# 1b. HkrimeSettings.exe: standalone on-demand WebView2 Settings & Onboarding app
+set(WEBVIEW2_SDK_DIR "C:/dev/webview2" CACHE PATH "Path to unpacked Microsoft.Web.WebView2 NuGet package")
+if(EXISTS "${WEBVIEW2_SDK_DIR}/build/native/include/WebView2.h")
+  add_executable(HkrimeSettings WIN32
+    src/common/config.cc
+    src/common/model_downloader.cc
+    src/common/schema_meta.cc
+    src/settings/settings_main.cc
+    src/server/app.manifest
+    src/res/hkrime.rc
+    src/res/settings_ui.rc
+  )
+  target_include_directories(HkrimeSettings PRIVATE
+    src
+    "${HKRIME_CORE_DIR}/include"
+    "${HKRIME_CORE_DIR}/third_party"
+    "${WEBVIEW2_SDK_DIR}/build/native/include"
+  )
+  target_link_libraries(HkrimeSettings PRIVATE
+    "${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2LoaderStatic.lib"
+    advapi32 user32 gdi32 shell32 ole32 dwmapi winhttp bcrypt
+  )
+  target_compile_definitions(HkrimeSettings PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS HKRIME_NO_CORE_ENGINE
+  )
+  if(MSVC)
+    target_compile_options(HkrimeSettings PRIVATE /utf-8 /W3)
+  endif()
+else()
+  message(WARNING "WebView2 SDK not found at WEBVIEW2_SDK_DIR=${WEBVIEW2_SDK_DIR}; skipping HkrimeSettings.exe")
 endif()
 
 # 2. HkrimeTsf.dll: ultra-thin TSF COM text service
@@ -96,4 +127,22 @@ target_compile_definitions(hkrime_win_policy_test PRIVATE
 )
 if(MSVC)
   target_compile_options(hkrime_win_policy_test PRIVATE /utf-8 /W3)
+endif()
+
+# 5. hkrime_win_bench.exe: engine vs frontend IPC latency & regression benchmark suite
+add_executable(hkrime_win_bench
+  src/tests/bench_suite.cc
+  src/common/config.cc
+  src/server/app.manifest
+)
+target_include_directories(hkrime_win_bench PRIVATE
+  src
+  "${HKRIME_CORE_DIR}/third_party"
+)
+target_link_libraries(hkrime_win_bench PRIVATE hkrime_core advapi32 user32)
+target_compile_definitions(hkrime_win_bench PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
+)
+if(MSVC)
+  target_compile_options(hkrime_win_bench PRIVATE /utf-8 /W3)
 endif()

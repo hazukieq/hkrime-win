@@ -9,6 +9,10 @@ inline constexpr wchar_t kPipeNamePrefix[] = L"\\\\.\\pipe\\hkrime-win-s";
 // Cross-process window message posted by HkrimeServer to wake the active TSF
 // helper window immediately when a floating tool panel queues commit text.
 inline constexpr wchar_t kCommitReadyMessageName[] = L"HkrimeTsfCommitReady";
+// Cross-process window message posted by HkrimeServer to tell standalone
+// HkrimeSettings.exe to refresh its live state from disk/server.
+inline constexpr wchar_t kSettingsRefreshMessageName[] = L"HkrimeSettingsRefresh";
+inline constexpr wchar_t kSettingsWndClassName[] = L"HkrimeSettingsWebView";
 
 inline constexpr uint32_t kIpcMagic = 0x484B5749u;  // "HKWI"
 inline constexpr uint16_t kIpcVersion = 1;
@@ -25,6 +29,7 @@ enum class OpCode : uint16_t {
   kOpenPanel = 9,     // arg0: PanelKind (1=Symbols, 2=Clipboard, 3=QuickMenu, 4=Settings)
   kSetAsciiMode = 10, // arg0: 0=Chinese, 1=ASCII
   kPollPendingPanel = 11,  // drains the queued handwriting commit (server -> TSF push)
+  kReloadConfig = 12,      // reloads config.toml + state.toml in O(1) without deploy
 };
 
 enum class PanelKind : uint32_t {

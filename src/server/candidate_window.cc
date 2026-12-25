@@ -53,7 +53,7 @@ bool CandidateWindow::Create(HINSTANCE hinst) {
   ::RegisterClassExW(&wc);
 
   hwnd_ = ::CreateWindowExW(
-      WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+      WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
       kCandidateWndClass,
       L"HKRIME Candidates",
       WS_POPUP,
@@ -61,10 +61,8 @@ bool CandidateWindow::Create(HINSTANCE hinst) {
       nullptr, nullptr, hinst, this);
   if (!hwnd_) return false;
 
-  DWORD pref = kDwmwcpRound;
-  ::DwmSetWindowAttribute(hwnd_, kDwmwaWindowCornerPreference, &pref, sizeof(pref));
-
-  if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_factory_))) {
+  if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1),
+                                 nullptr, reinterpret_cast<void**>(&d2d_factory_)))) {
     return false;
   }
   if (FAILED(::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
@@ -211,9 +209,10 @@ void CandidateWindow::ApplyState(const CandidateUiState& state) {
   }
   RebuildLayout();
   ResizeAndPosition();
-  ::ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  if (!::IsWindowVisible(hwnd_)) {
+    ::ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  }
   ::InvalidateRect(hwnd_, nullptr, FALSE);
-  ::UpdateWindow(hwnd_);
 }
 
 void CandidateWindow::RebuildLayout() {
@@ -290,30 +289,120 @@ bool CandidateWindow::EnsureResources() {
   if (!d2d_factory_ || !hwnd_) return false;
   RECT rc{};
   ::GetClientRect(hwnd_, &rc);
-  D2D1_SIZE_U sz = D2D1::SizeU(static_cast<UINT32>(std::max<LONG>(1, rc.right - rc.left)),
-                               static_cast<UINT32>(std::max<LONG>(1, rc.bottom - rc.top)));
-  if (FAILED(d2d_factory_->CreateHwndRenderTarget(
-          D2D1::RenderTargetProperties(),
-          D2D1::HwndRenderTargetProperties(hwnd_, sz),
-          &rt_))) {
-    return false;
-  }
+  const UINT w = static_cast<UINT>(std::max<LONG>(1, rc.right - rc.left));
+  const UINT h = static_cast<UINT>(std::max<LONG>(1, rc.bottom - rc.top));
   const UINT dpi = ::GetDpiForWindow(hwnd_);
   const float fdpi = static_cast<float>(dpi ? dpi : 96);
-  rt_->SetDpi(fdpi, fdpi);
+
+  // Try modern Direct3D11 + Direct2D DeviceContext + DirectComposition for crisp
+  // per-pixel anti-aliased rounded corners on both Windows 10 and Windows 11.
+  auto init_dcomp = [&]() -> bool {
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    HRESULT hr = ::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+                                     nullptr, 0, D3D11_SDK_VERSION, &d3d_device_, nullptr, nullptr);
+    if (FAILED(hr)) {
+      hr = ::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
+                               nullptr, 0, D3D11_SDK_VERSION, &d3d_device_, nullptr, nullptr);
+    }
+    if (FAILED(hr) || !d3d_device_) return false;
+    if (FAILED(d3d_device_->QueryInterface(__uuidof(IDXGIDevice),
+                                           reinterpret_cast<void**>(&dxgi_device_))) || !dxgi_device_) {
+      return false;
+    }
+    IDXGIFactory2* dxgi_factory = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    if (FAILED(dxgi_device_->GetAdapter(&adapter)) || !adapter) return false;
+    hr = adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&dxgi_factory));
+    adapter->Release();
+    if (FAILED(hr) || !dxgi_factory) return false;
+
+    DXGI_SWAP_CHAIN_DESC1 scd{};
+    scd.Width = w;
+    scd.Height = h;
+    scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    scd.SampleDesc.Count = 1;
+    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scd.BufferCount = 2;
+    scd.Scaling = DXGI_SCALING_STRETCH;
+    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    hr = dxgi_factory->CreateSwapChainForComposition(dxgi_device_, &scd, nullptr, &swap_chain_);
+    dxgi_factory->Release();
+    if (FAILED(hr) || !swap_chain_) return false;
+
+    if (FAILED(d2d_factory_->CreateDevice(dxgi_device_, &d2d_device_)) || !d2d_device_) return false;
+    if (FAILED(d2d_device_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &d2d_ctx_)) || !d2d_ctx_) {
+      return false;
+    }
+
+    IDXGISurface* surf = nullptr;
+    if (FAILED(swap_chain_->GetBuffer(0, __uuidof(IDXGISurface), reinterpret_cast<void**>(&surf))) || !surf) {
+      return false;
+    }
+    D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        fdpi, fdpi);
+    ID2D1Bitmap1* target_bmp = nullptr;
+    hr = d2d_ctx_->CreateBitmapFromDxgiSurface(surf, &bp, &target_bmp);
+    surf->Release();
+    if (FAILED(hr) || !target_bmp) return false;
+    d2d_ctx_->SetTarget(target_bmp);
+    target_bmp->Release();
+    d2d_ctx_->SetDpi(fdpi, fdpi);
+
+    if (FAILED(::DCompositionCreateDevice(dxgi_device_, __uuidof(IDCompositionDevice),
+                                          reinterpret_cast<void**>(&dcomp_device_))) || !dcomp_device_) {
+      return false;
+    }
+    if (FAILED(dcomp_device_->CreateTargetForHwnd(hwnd_, TRUE, &dcomp_target_)) || !dcomp_target_) {
+      return false;
+    }
+    if (FAILED(dcomp_device_->CreateVisual(&dcomp_visual_)) || !dcomp_visual_) return false;
+    if (FAILED(dcomp_visual_->SetContent(swap_chain_))) return false;
+    if (FAILED(dcomp_target_->SetRoot(dcomp_visual_))) return false;
+    if (FAILED(dcomp_device_->Commit())) return false;
+
+    rt_ = d2d_ctx_;
+    use_dcomp_ = true;
+    rt_->CreateSolidColorBrush(RgbColor(0x000000, 1.0f), &solid_brush_);
+    return true;
+  };
+
+  if (init_dcomp()) return true;
+
+  // Fallback to classic HwndRenderTarget if DirectComposition is unavailable (e.g. Session 0).
+  DiscardResources();
+  LONG_PTR ex = ::GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+  if (ex & WS_EX_NOREDIRECTIONBITMAP) {
+    ::SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex & ~WS_EX_NOREDIRECTIONBITMAP);
+  }
+  if (FAILED(d2d_factory_->CreateHwndRenderTarget(
+          D2D1::RenderTargetProperties(),
+          D2D1::HwndRenderTargetProperties(hwnd_, D2D1::SizeU(w, h)),
+          &hwnd_rt_)) || !hwnd_rt_) {
+    return false;
+  }
+  hwnd_rt_->SetDpi(fdpi, fdpi);
+  rt_ = hwnd_rt_;
+  use_dcomp_ = false;
   rt_->CreateSolidColorBrush(RgbColor(0x000000, 1.0f), &solid_brush_);
   return true;
 }
 
 void CandidateWindow::DiscardResources() {
-  if (solid_brush_) {
-    solid_brush_->Release();
-    solid_brush_ = nullptr;
-  }
-  if (rt_) {
-    rt_->Release();
-    rt_ = nullptr;
-  }
+  if (solid_brush_) { solid_brush_->Release(); solid_brush_ = nullptr; }
+  if (dcomp_visual_) { dcomp_visual_->Release(); dcomp_visual_ = nullptr; }
+  if (dcomp_target_) { dcomp_target_->Release(); dcomp_target_ = nullptr; }
+  if (dcomp_device_) { dcomp_device_->Release(); dcomp_device_ = nullptr; }
+  if (d2d_ctx_) { d2d_ctx_->SetTarget(nullptr); d2d_ctx_->Release(); d2d_ctx_ = nullptr; }
+  if (d2d_device_) { d2d_device_->Release(); d2d_device_ = nullptr; }
+  if (swap_chain_) { swap_chain_->Release(); swap_chain_ = nullptr; }
+  if (dxgi_device_) { dxgi_device_->Release(); dxgi_device_ = nullptr; }
+  if (d3d_device_) { d3d_device_->Release(); d3d_device_ = nullptr; }
+  if (hwnd_rt_) { hwnd_rt_->Release(); hwnd_rt_ = nullptr; }
+  rt_ = nullptr;
+  use_dcomp_ = false;
 }
 
 void CandidateWindow::ResizeAndPosition() {
@@ -404,8 +493,8 @@ void CandidateWindow::ResizeAndPosition() {
   panel_viewport_ = D2D1::RectF(8.0f, viewport_top, total_w - 8.0f, viewport_top + viewport_h);
   row_height_ = (is_panel && !is_symbols) ? kListRowH : 30.0f;
 
-  win_w_ = static_cast<int>(std::ceil(total_w * scale));
-  win_h_ = static_cast<int>(std::ceil(total_h * scale));
+  const int new_w = static_cast<int>(std::ceil(total_w * scale));
+  const int new_h = static_cast<int>(std::ceil(total_h * scale));
 
   int x = state_.caret_rect.left;
   int y = state_.caret_rect.bottom + static_cast<int>(4.0f * scale);
@@ -414,30 +503,61 @@ void CandidateWindow::ResizeAndPosition() {
   mi.cbSize = sizeof(mi);
   if (mon && ::GetMonitorInfoW(mon, &mi)) {
     const RECT& wa = mi.rcWork;
-    if (x + win_w_ > wa.right) x = wa.right - win_w_ - 8;
+    if (x + new_w > wa.right) x = wa.right - new_w - 8;
     if (x < wa.left) x = wa.left + 8;
-    if (y + win_h_ > wa.bottom) {
-      y = state_.caret_rect.top - win_h_ - static_cast<int>(4.0f * scale);
+    if (y + new_h > wa.bottom) {
+      y = state_.caret_rect.top - new_h - static_cast<int>(4.0f * scale);
     }
     if (y < wa.top) y = wa.top + 8;
   }
 
-  ::SetWindowPos(hwnd_, HWND_TOPMOST, x, y, win_w_, win_h_,
-                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-  // Windows 10 ignores DWMWA_WINDOW_CORNER_PREFERENCE (Win11-only); apply an explicit
-  // rounded window region so all 4 corners (including bottom-right) clip cleanly.
-  const int r_px = std::max(2, static_cast<int>(std::lround(10.0f * scale)));
-  HRGN rgn = ::CreateRoundRectRgn(0, 0, win_w_ + 1, win_h_ + 1, r_px * 2, r_px * 2);
-  if (rgn) {
-    if (::SetWindowRgn(hwnd_, rgn, TRUE) == 0) {
-      ::DeleteObject(rgn);
-    }
+  const bool size_changed = (new_w != win_w_ || new_h != win_h_ || dpi != last_dpi_);
+  const bool pos_changed = (x != win_x_ || y != win_y_);
+  win_x_ = x;
+  win_y_ = y;
+  win_w_ = new_w;
+  win_h_ = new_h;
+  last_dpi_ = dpi;
+
+  if (size_changed || pos_changed) {
+    UINT swp_flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if (!size_changed) swp_flags |= SWP_NOSIZE;
+    if (!pos_changed) swp_flags |= SWP_NOMOVE;
+    ::SetWindowPos(hwnd_, HWND_TOPMOST, x, y, win_w_, win_h_, swp_flags);
   }
-  if (rt_) {
+  if (size_changed) {
     const float fdpi = static_cast<float>(dpi ? dpi : 96);
-    rt_->SetDpi(fdpi, fdpi);
-    rt_->Resize(D2D1::SizeU(static_cast<UINT32>(std::max(1, win_w_)),
-                            static_cast<UINT32>(std::max(1, win_h_))));
+    if (use_dcomp_ && d2d_ctx_ && swap_chain_) {
+      d2d_ctx_->SetTarget(nullptr);
+      if (SUCCEEDED(swap_chain_->ResizeBuffers(0, static_cast<UINT>(std::max(1, win_w_)),
+                                               static_cast<UINT>(std::max(1, win_h_)),
+                                               DXGI_FORMAT_UNKNOWN, 0))) {
+        IDXGISurface* surf = nullptr;
+        if (SUCCEEDED(swap_chain_->GetBuffer(0, __uuidof(IDXGISurface),
+                                             reinterpret_cast<void**>(&surf))) && surf) {
+          D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+              D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+              D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+              fdpi, fdpi);
+          ID2D1Bitmap1* bmp = nullptr;
+          if (SUCCEEDED(d2d_ctx_->CreateBitmapFromDxgiSurface(surf, &bp, &bmp)) && bmp) {
+            d2d_ctx_->SetTarget(bmp);
+            bmp->Release();
+          }
+          surf->Release();
+        }
+        d2d_ctx_->SetDpi(fdpi, fdpi);
+      } else {
+        DiscardResources();
+      }
+    } else if (hwnd_rt_) {
+      const int r_px = std::max(2, static_cast<int>(std::lround(kCardRadius * scale)));
+      HRGN rgn = ::CreateRoundRectRgn(0, 0, win_w_ + 1, win_h_ + 1, r_px * 2, r_px * 2);
+      if (rgn && ::SetWindowRgn(hwnd_, rgn, TRUE) == 0) ::DeleteObject(rgn);
+      hwnd_rt_->SetDpi(fdpi, fdpi);
+      hwnd_rt_->Resize(D2D1::SizeU(static_cast<UINT32>(std::max(1, win_w_)),
+                                   static_cast<UINT32>(std::max(1, win_h_))));
+    }
   }
 }
 
@@ -447,7 +567,11 @@ void CandidateWindow::Paint() {
   const ThemePalette& pal = state_.palette;
   const D2D1_SIZE_F sz = rt_->GetSize();
   rt_->BeginDraw();
-  rt_->Clear(RgbColor(pal.bg));
+  if (use_dcomp_) {
+    rt_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+  } else {
+    rt_->Clear(RgbColor(pal.bg));
+  }
 
   auto fill_rr = [&](const D2D1_RECT_F& rc, float r, uint32_t rgb, float alpha = 1.0f) {
     solid_brush_->SetColor(RgbColor(rgb, alpha));
@@ -458,6 +582,9 @@ void CandidateWindow::Paint() {
     rt_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), solid_brush_, w);
   };
 
+  if (use_dcomp_) {
+    fill_rr(D2D1::RectF(0.5f, 0.5f, sz.width - 0.5f, sz.height - 0.5f), kCardRadius, pal.bg, 0.98f);
+  }
   solid_brush_->SetColor(RgbColor(pal.border));
   rt_->DrawRoundedRectangle(
       D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, sz.width - 0.5f, sz.height - 0.5f),
@@ -665,8 +792,14 @@ void CandidateWindow::Paint() {
                     pal.comment_text);
   }
 
-  if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) {
+  const HRESULT end_hr = rt_->EndDraw();
+  if (end_hr == D2DERR_RECREATE_TARGET) {
     DiscardResources();
+  } else if (use_dcomp_ && swap_chain_) {
+    const HRESULT phr = swap_chain_->Present(0, 0);
+    if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
+      DiscardResources();
+    }
   }
 }
 

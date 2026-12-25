@@ -20,7 +20,7 @@ constexpr UINT kPollIdleMs = 120;
 bool IsHkrimeToolWindowClass(const wchar_t* cls) {
   static constexpr const wchar_t* kClasses[] = {
       L"HkrimeHandwritingPad", L"HkrimeToolPanelWindow", L"HkrimeServerTrayHost",
-      L"HkrimeCandidatePopup", L"HkrimeSettingsWindow",
+      L"HkrimeCandidatePopup", L"HkrimeSettingsWindow", L"HkrimeSettingsWebView",
   };
   if (!cls) return false;
   for (const wchar_t* c : kClasses) {
@@ -336,7 +336,18 @@ void HkrimeTextService::DestroyHelperWindow() {
 
 void HkrimeTextService::UpdatePollTimer() {
   if (!helper_hwnd_) return;
-  const UINT interval = panel_open_ ? kPollPanelMs : kPollIdleMs;
+  // Server pushes wm_commit_ready_ directly to helper_hwnd_ whenever a tool
+  // window queues a commit, so idle processes do not need a continuous 120ms
+  // Named Pipe polling loop contending on the server mutex.
+  if (!panel_open_) {
+    if (poll_timer_) {
+      ::KillTimer(helper_hwnd_, kHelperTimerPoll);
+      poll_timer_ = false;
+      poll_interval_ = 0;
+    }
+    return;
+  }
+  const UINT interval = kPollPanelMs;
   if (poll_timer_ && poll_interval_ == interval) return;
   if (poll_timer_) {
     ::KillTimer(helper_hwnd_, kHelperTimerPoll);
@@ -359,6 +370,7 @@ void HkrimeTextService::SetActiveContext(ITfContext* pic) {
   if (context_) context_->Release();
   context_ = pic;
   has_valid_tsf_caret_ = false;
+  has_sent_caret_ = false;
   if (context_) {
     ITfSource* src = nullptr;
     if (SUCCEEDED(context_->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&src))) && src) {
@@ -446,6 +458,7 @@ STDMETHODIMP HkrimeTextService::OnSetFocus(BOOL foreground) {
     ResolveActiveContext();
     if (helper_hwnd_ && ::GetModuleHandleW(L"HkrimeServer.exe") == nullptr) {
       pipe_.Call(OpCode::kFocusIn, HelperHwndU32());
+      PollPending();
     }
   }
   UpdatePollTimer();
@@ -500,9 +513,17 @@ void HkrimeTextService::SendCaretRect(HWND ref_hwnd, RECT rc) {
   if (ref_hwnd) NormalizeRectToPhysicalScreen(ref_hwnd, &rc);
   const LONG w = std::max<LONG>(1, rc.right - rc.left);
   const LONG h = std::max<LONG>(1, rc.bottom - rc.top);
+  const RECT norm{rc.left, rc.top, rc.left + w, rc.top + h};
+  if (has_sent_caret_ &&
+      norm.left == last_sent_caret_.left && norm.top == last_sent_caret_.top &&
+      norm.right == last_sent_caret_.right && norm.bottom == last_sent_caret_.bottom) {
+    return;
+  }
+  last_sent_caret_ = norm;
+  has_sent_caret_ = true;
   pipe_.Call(OpCode::kUpdateCaret,
-             static_cast<uint32_t>(static_cast<int32_t>(rc.left)),
-             static_cast<uint32_t>(static_cast<int32_t>(rc.top)),
+             static_cast<uint32_t>(static_cast<int32_t>(norm.left)),
+             static_cast<uint32_t>(static_cast<int32_t>(norm.top)),
              static_cast<uint32_t>(w),
              static_cast<uint32_t>(h));
 }
@@ -766,7 +787,16 @@ STDMETHODIMP HkrimeTextService::OnKeyDown(ITfContext* pic, WPARAM wparam, LPARAM
     reply = pipe_.Call(OpCode::kOpenPanel, static_cast<uint32_t>(panel), HelperHwndU32());
   } else {
     if (!composing_ && !panel_open_) {
-      if (!SyncCaretFromContext(pic, true)) SyncCaretFallback();
+      // Query TSF caret synchronously; if Chromium/Electron has no Win32 caret yet,
+      // skip the coarse window-top-left fallback so the popup does not flash at the
+      // top-left corner before ApplyEditResult / OnLayoutChange delivers the real rect.
+      if (!SyncCaretFromContext(pic, true)) {
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (::GetGUIThreadInfo(0, &gti) && gti.hwndCaret) {
+          SyncCaretFallback();
+        }
+      }
     }
     reply = pipe_.Call(OpCode::kKeyEvent, kv, mods);
   }

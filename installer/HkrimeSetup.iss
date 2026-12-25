@@ -32,12 +32,13 @@ Name: "autostart"; Description: "开机自动启动 HKRIME 后台服务（推荐
 
 [Files]
 Source: "stage\HkrimeServer.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "stage\HkrimeSettings.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "stage\HkrimeTsf.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "stage\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\HKRIME 设置"; Filename: "{app}\HkrimeServer.exe"; Parameters: "--settings"
-Name: "{group}\HKRIME 配置引导"; Filename: "{app}\HkrimeServer.exe"; Parameters: "--onboarding"
+Name: "{group}\HKRIME 设置"; Filename: "{app}\HkrimeSettings.exe"
+Name: "{group}\HKRIME 配置引导"; Filename: "{app}\HkrimeSettings.exe"; Parameters: "--onboarding"
 Name: "{group}\卸载 HKRIME"; Filename: "{uninstallexe}"
 
 [Registry]
@@ -50,6 +51,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Executi
 Filename: "{app}\HkrimeServer.exe"; Parameters: "--onboarding"; Description: "启动 HKRIME 并打开首次配置引导（安装方案与下载语言模型）"; Flags: nowait postinstall runasoriginaluser
 
 [UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM HkrimeSettings.exe"; Flags: runhidden; RunOnceId: "KillHkrimeSettings"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM HkrimeServer.exe"; Flags: runhidden; RunOnceId: "KillHkrimeServer"
 Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\HkrimeTsf.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregHkrimeTsf"
 
@@ -58,6 +60,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM HkrimeSettings.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM HkrimeServer.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;

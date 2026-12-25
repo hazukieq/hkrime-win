@@ -24,7 +24,6 @@
 #include "server/candidate_window.h"
 #include "server/handwriting_window.h"
 #include "server/pipe_security.h"
-#include "server/settings_window.h"
 #include "server/tool_panel_window.h"
 
 namespace {
@@ -208,6 +207,9 @@ struct ServerState {
 
   uint32_t page = 0;
   uint32_t cursor_in_page = 0;
+  bool last_composing = false;
+  uint32_t last_total_cands = 0;
+  bool last_has_more = false;
   RECT last_caret{200, 200, 202, 224};
 
   hkrime::win::PanelKind active_panel = hkrime::win::PanelKind::kNone;
@@ -238,11 +240,14 @@ struct ServerState {
   HWND ui_hwnd = nullptr;
   HWND host_hwnd = nullptr;
   HINSTANCE hinst = nullptr;
-  hkrime::win::SettingsWindow* settings_win = nullptr;
+  UINT wm_settings_refresh = 0;
 };
 
 void NotifySettingsRefresh(ServerState& st) {
-  if (st.settings_win) st.settings_win->PostRefresh();
+  if (st.wm_settings_refresh == 0) return;
+  if (HWND h = ::FindWindowW(hkrime::win::kSettingsWndClassName, nullptr)) {
+    ::PostMessageW(h, st.wm_settings_refresh, 0, 0);
+  }
 }
 
 void EnsureHwModelLocked(ServerState& st) {
@@ -576,6 +581,9 @@ void RecreateSessionLocked(ServerState& st, const std::string& schema_id) {
   }
   st.page = 0;
   st.cursor_in_page = 0;
+  st.last_composing = false;
+  st.last_total_cands = 0;
+  st.last_has_more = false;
 }
 
 void ToggleSchemaEnable(ServerState& st, const std::string& schema_id, bool enable,
@@ -862,6 +870,38 @@ void HandleClient(HANDLE pipe, ServerState& st) {
 
       if (op == hkrime::win::OpCode::kPing) {
         handled = true;
+      } else if (op == hkrime::win::OpCode::kReloadConfig) {
+        const std::string prev_schema = st.cfg.active_schema;
+        st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
+        if (st.sess && !st.cfg.active_schema.empty() && st.cfg.active_schema != prev_schema) {
+          hk_session_select_schema(st.sess, st.cfg.active_schema.c_str());
+        }
+        ApplyRuntimeConfigLocked(st);
+        if (st.active_panel == hkrime::win::PanelKind::kQuickMenu) {
+          ui = BuildPanelUi(st);
+          panel_open = true;
+        } else {
+          std::lock_guard<std::mutex> ulk(st.ui_mu);
+          if (st.pending_ui.visible) {
+            st.pending_ui.palette =
+                hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
+            st.pending_ui.horizontal = st.cfg.horizontal;
+            st.pending_ui.comment_mode = st.cfg.comment_mode;
+            if (st.ui_hwnd) ::PostMessageW(st.ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
+          }
+        }
+        handled = true;
+      } else if (op == hkrime::win::OpCode::kDeploy) {
+        const bool full = (req.arg0 != 0);
+        if (st.sess) {
+          hk_session_destroy(st.sess);
+          st.sess = nullptr;
+        }
+        hk_engine_deploy(st.engine, full);
+        st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
+        RecreateSessionLocked(st, st.cfg.active_schema);
+        NotifySettingsRefresh(st);
+        handled = true;
       } else if (op == hkrime::win::OpCode::kSetAsciiMode) {
         st.ascii_mode = (req.arg0 != 0);
         handled = true;
@@ -870,11 +910,12 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         const LONG cy = static_cast<LONG>(static_cast<int32_t>(req.arg1));
         const LONG cw = static_cast<LONG>(std::clamp<uint32_t>(req.arg2, 1u, 4096u));
         const LONG ch = static_cast<LONG>(std::clamp<uint32_t>(req.arg3, 1u, 4096u));
-        st.last_caret.left = cx;
-        st.last_caret.top = cy;
-        st.last_caret.right = cx + cw;
-        st.last_caret.bottom = cy + ch;
-        {
+        const RECT next_caret{cx, cy, cx + cw, cy + ch};
+        const bool caret_changed =
+            (next_caret.left != st.last_caret.left || next_caret.top != st.last_caret.top ||
+             next_caret.right != st.last_caret.right || next_caret.bottom != st.last_caret.bottom);
+        st.last_caret = next_caret;
+        if (caret_changed) {
           std::lock_guard<std::mutex> ulk(st.ui_mu);
           if (st.pending_ui.visible) {
             st.pending_ui.caret_rect = st.last_caret;
@@ -905,6 +946,9 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           if (st.sess) hk_session_reset(st.sess);
           st.page = 0;
           st.cursor_in_page = 0;
+          st.last_composing = false;
+          st.last_total_cands = 0;
+          st.last_has_more = false;
           st.active_panel = kind;
           st.panel_cursor = 0;
           if (kind == hkrime::win::PanelKind::kQuickMenu) {
@@ -933,6 +977,9 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           st.active_panel = hkrime::win::PanelKind::kNone;
           st.page = 0;
           st.cursor_in_page = 0;
+          st.last_composing = false;
+          st.last_total_cands = 0;
+          st.last_has_more = false;
           handled = true;
         } else if (op == hkrime::win::OpCode::kFocusIn) {
           RememberTargetHelperLocked(st, req.client_id, req.arg0);
@@ -943,10 +990,10 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           panel_open = (st.active_panel != hkrime::win::PanelKind::kNone);
           ui = panel_open ? BuildPanelUi(st) : hkrime::win::CandidateUiState{};
         } else {
-          const HkSnapshot* cur = hk_session_snapshot(st.sess, kMaxSnapshotCandidates);
-          const bool composing = cur && ((cur->preedit && cur->preedit[0] != '\0') ||
-                                         cur->num_candidates > 0);
-          const uint32_t total_cands = cur ? cur->num_candidates : 0;
+          // Reuse cached composing/candidate count from the previous snapshot instead of
+          // taking a redundant pre-key hk_session_snapshot(64) on every single keystroke.
+          const bool composing = st.last_composing;
+          const uint32_t total_cands = st.last_total_cands;
 
           if (op == hkrime::win::OpCode::kSelectCandidate) {
             handled = hk_session_select_candidate(st.sess, req.arg0);
@@ -984,7 +1031,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             const uint32_t mods = req.arg1;
             const bool is_horiz = st.cfg.horizontal;
             const auto slice = hkrime::win::policy::SlicePage(
-                total_cands, page_size, st.page, st.cursor_in_page, cur && cur->has_more);
+                total_cands, page_size, st.page, st.cursor_in_page, st.last_has_more);
 
             const bool is_delete_candidate = composing && kv == 0xFFFFu && (mods & 0x5u);
             const bool is_digit = composing && kv >= '1' && kv <= '9' && mods == 0;
@@ -1001,7 +1048,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
                                    (is_horiz ? kv == 0xFF51u : kv == 0xFF52u);
 
             if (is_delete_candidate) {
-              if (cur) {
+              if (const HkSnapshot* cur = hk_session_snapshot(st.sess, kMaxSnapshotCandidates)) {
                 const uint32_t idx = slice.page_no * page_size + slice.highlighted_slot;
                 if (idx < cur->num_candidates) {
                   const HkCandidate& c = cur->candidates[idx];
@@ -1056,6 +1103,9 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             if (snap->commit_text) commit_text = snap->commit_text;
             const std::string raw_pre = snap->preedit ? snap->preedit : "";
             const bool now_composing = !raw_pre.empty() || snap->num_candidates > 0;
+            st.last_composing = now_composing;
+            st.last_total_cands = snap->num_candidates;
+            st.last_has_more = snap->has_more != 0;
             if (now_composing) resp.flags |= hkrime::win::kRespComposing;
             resp.candidate_count = snap->num_candidates;
 
@@ -1104,7 +1154,11 @@ void HandleClient(HANDLE pipe, ServerState& st) {
     const auto op = static_cast<hkrime::win::OpCode>(req.opcode);
     if (op != hkrime::win::OpCode::kPing && op != hkrime::win::OpCode::kUpdateCaret &&
         op != hkrime::win::OpCode::kSetAsciiMode &&
-        op != hkrime::win::OpCode::kPollPendingPanel) {
+        op != hkrime::win::OpCode::kPollPendingPanel &&
+        op != hkrime::win::OpCode::kReloadConfig &&
+        op != hkrime::win::OpCode::kDeploy) {
+      PostUiUpdate(st, ui);
+    } else if (op == hkrime::win::OpCode::kReloadConfig && panel_open) {
       PostUiUpdate(st, ui);
     }
     if (handled) resp.flags |= hkrime::win::kRespHandled;
@@ -1153,7 +1207,6 @@ void PipeServerThread(ServerState* st) {
 
 struct HostContext {
   ServerState* st = nullptr;
-  hkrime::win::SettingsWindow* settings = nullptr;
   hkrime::win::HandwritingWindow* handwriting = nullptr;
   hkrime::win::ToolPanelWindow* symbols_window = nullptr;
   hkrime::win::ToolPanelWindow* clipboard_window = nullptr;
@@ -1213,109 +1266,34 @@ void ShowToolWindow(HostContext* ctx, hkrime::win::PanelKind kind, bool toggle =
 }
 
 void OpenSettingsDialog(HostContext* ctx, int initial_page = -1) {
-  if (!ctx || !ctx->st || !ctx->settings) return;
-  ServerState* st = ctx->st;
-  hkrime::win::ReloadUserThemes(st->user_dir);
-  hkrime::win::SettingsCallbacks cb;
-  cb.get_config = [st]() {
-    std::lock_guard<std::mutex> lk(st->mu);
-    return st->cfg;
-  };
-  cb.list_schemas = [st]() {
-    std::lock_guard<std::mutex> lk(st->mu);
-    std::vector<hkrime::win::SchemaListEntry> out;
-    if (!st->engine) return out;
-    const uint32_t n = hk_engine_schema_count(st->engine);
-    for (uint32_t i = 0; i < n; ++i) {
-      const char* sid = hk_engine_schema_id(st->engine, i);
-      if (!sid || !*sid) continue;
-      const char* sname = hk_engine_schema_name(st->engine, i);
-      hkrime::win::SchemaListEntry e;
-      e.id = sid;
-      e.name = (sname && *sname) ? Utf8ToWide(sname) : Utf8ToWide(sid);
-      e.enabled = std::find(st->cfg.enabled_schemas.begin(), st->cfg.enabled_schemas.end(), e.id) !=
-                  st->cfg.enabled_schemas.end();
-      e.active = (st->cfg.active_schema == e.id);
-      e.support_level = static_cast<int>(hk_engine_schema_desktop_support(st->engine, i));
-      out.push_back(std::move(e));
+  if (!ctx || !ctx->st) return;
+  if (HWND existing = ::FindWindowW(hkrime::win::kSettingsWndClassName, nullptr)) {
+    if (::IsIconic(existing)) ::ShowWindow(existing, SW_RESTORE);
+    ::SetForegroundWindow(existing);
+    if (ctx->st->wm_settings_refresh != 0) {
+      ::PostMessageW(existing, ctx->st->wm_settings_refresh,
+                     initial_page >= 0 ? static_cast<WPARAM>(initial_page + 1) : 0, 0);
     }
-    return out;
-  };
-  cb.apply_config = [st](const hkrime::win::AppConfig& next) {
-    std::lock_guard<std::mutex> lk(st->mu);
-    const std::string prev_schema = st->cfg.active_schema;
-    st->cfg = next;
-    if (!st->cfg.enabled_schemas.empty() &&
-        std::find(st->cfg.enabled_schemas.begin(), st->cfg.enabled_schemas.end(),
-                  st->cfg.active_schema) == st->cfg.enabled_schemas.end()) {
-      st->cfg.active_schema = st->cfg.enabled_schemas.front();
-    }
-    hkrime::win::SaveAppConfig(st->user_dir, st->cfg);
-    if (!st->cfg.active_schema.empty()) {
-      if (st->sess && st->cfg.active_schema != prev_schema) {
-        hk_session_select_schema(st->sess, st->cfg.active_schema.c_str());
-      }
-      hkrime::win::SaveActiveSchema(st->user_dir, st->cfg.active_schema);
-    }
-    ApplyRuntimeConfigLocked(*st);
-    if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
-      const auto ui = BuildPanelUi(*st);
-      PostUiUpdate(*st, ui);
-    } else {
-      std::lock_guard<std::mutex> ulk(st->ui_mu);
-      if (st->pending_ui.visible) {
-        st->pending_ui.palette = hkrime::win::ResolveThemePalette(st->cfg.color_scheme, st->cfg.color_mode);
-        st->pending_ui.horizontal = st->cfg.horizontal;
-        st->pending_ui.comment_mode = st->cfg.comment_mode;
-        if (st->ui_hwnd) ::PostMessageW(st->ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
-      }
-    }
-  };
-  cb.apply_theme = [st](const std::string& scheme, const std::string& mode) {
-    std::lock_guard<std::mutex> lk(st->mu);
-    st->cfg.color_scheme = scheme;
-    st->cfg.color_mode = mode;
-    hkrime::win::SaveAppConfig(st->user_dir, st->cfg);
-    if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
-      const auto ui = BuildPanelUi(*st);
-      PostUiUpdate(*st, ui);
-    } else {
-      std::lock_guard<std::mutex> ulk(st->ui_mu);
-      st->pending_ui.palette = hkrime::win::ResolveThemePalette(scheme, mode);
-      if (st->pending_ui.visible && st->ui_hwnd) {
-        ::PostMessageW(st->ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
-      }
-    }
-  };
-  cb.select_active_schema = [st](const std::string& sid) {
-    std::lock_guard<std::mutex> lk(st->mu);
-    if (st->sess && hk_session_select_schema(st->sess, sid.c_str())) {
-      st->cfg.active_schema = sid;
-      ApplyRuntimeConfigLocked(*st);
-      hkrime::win::SaveActiveSchema(st->user_dir, sid);
-      if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
-        const auto ui = BuildPanelUi(*st);
-        PostUiUpdate(*st, ui);
-      }
-    }
-  };
-  cb.trigger_deploy = [st](bool full) {
-    std::lock_guard<std::mutex> lk(st->mu);
-    if (st->sess) {
-      hk_session_destroy(st->sess);
-      st->sess = nullptr;
-    }
-    hk_engine_deploy(st->engine, full);
-    st->cfg = hkrime::win::LoadAppConfig(st->user_dir, st->engine);
-    RecreateSessionLocked(*st, st->cfg.active_schema);
-    if (st->active_panel == hkrime::win::PanelKind::kQuickMenu) {
-      const auto ui = BuildPanelUi(*st);
-      PostUiUpdate(*st, ui);
-    }
-  };
-  cb.get_user_dir_w = [st]() { return Utf8ToWide(st->user_dir); };
-
-  ctx->settings->Show(st->hinst, std::move(cb), initial_page);
+    return;
+  }
+  wchar_t exe_buf[MAX_PATH] = {};
+  if (::GetModuleFileNameW(nullptr, exe_buf, MAX_PATH) == 0) return;
+  const std::filesystem::path settings_exe =
+      std::filesystem::path(exe_buf).parent_path() / L"HkrimeSettings.exe";
+  std::wstring cmd = L"\"" + settings_exe.wstring() + L"\"";
+  if (initial_page >= 0) {
+    cmd += L" --page " + std::to_wstring(initial_page);
+  }
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::vector<wchar_t> cmd_mut(cmd.begin(), cmd.end());
+  cmd_mut.push_back(L'\0');
+  if (::CreateProcessW(settings_exe.c_str(), cmd_mut.data(), nullptr, nullptr, FALSE, 0,
+                       nullptr, nullptr, &si, &pi)) {
+    ::CloseHandle(pi.hThread);
+    ::CloseHandle(pi.hProcess);
+  }
 }
 
 LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1483,6 +1461,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   ServerState st;
   st.hinst = hinst;
   st.wm_commit_ready = ::RegisterWindowMessageW(hkrime::win::kCommitReadyMessageName);
+  st.wm_settings_refresh = ::RegisterWindowMessageW(hkrime::win::kSettingsRefreshMessageName);
   st.user_dir = ResolveUserDir();
 
   // First-run bootstrap: if user data directory has no schemas yet, copy bundled data/ next to exe.
@@ -1524,8 +1503,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   cand_win.Create(hinst);
   st.ui_hwnd = cand_win.hwnd();
 
-  hkrime::win::SettingsWindow settings_win;
-  st.settings_win = &settings_win;
   hkrime::win::HandwritingWindow hw_win;
   hw_win.Create(hinst);
   {
@@ -1571,7 +1548,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
 
   HostContext host_ctx;
   host_ctx.st = &st;
-  host_ctx.settings = &settings_win;
   host_ctx.handwriting = &hw_win;
   host_ctx.symbols_window = &symbols_win;
   host_ctx.clipboard_window = &clipboard_win;
@@ -1642,7 +1618,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
     ::RemoveClipboardFormatListener(host_hwnd);
     ::DestroyWindow(host_hwnd);
   }
-  settings_win.Close();
   cand_win.Destroy();
   if (st.sess) hk_session_destroy(st.sess);
   hk_engine_flush(st.engine);

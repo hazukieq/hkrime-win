@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HKRIME 设置</title>
+<style>
+:root {
+  --bg: #fafafa;
+  --sidebar: #f2f3f5;
+  --card: #ffffff;
+  --border: #e5e7eb;
+  --text: #1d1d1f;
+  --text2: #6b7280;
+  --muted: #9ca3af;
+  --hover: #e9ebef;
+  --control: #eceef2;
+  --toggle-off: #c7ccd6;
+  --accent: #0675ec;
+  --accent-fg: #ffffff;
+  --ok: #16aa80;
+  --warn: #e05a47;
+  --shadow: 0 1px 2px rgba(0,0,0,.04);
+}
+html.dark {
+  --bg: #1e1e22;
+  --sidebar: #18181b;
+  --card: #26262b;
+  --border: #36363d;
+  --text: #f3f4f6;
+  --text2: #a1a7b3;
+  --muted: #717682;
+  --hover: #303037;
+  --control: #303037;
+  --toggle-off: #4b505c;
+  --accent: #3584e4;
+  --accent-fg: #ffffff;
+  --ok: #2ccda5;
+  --warn: #f06a58;
+  --shadow: 0 1px 3px rgba(0,0,0,.25);
+}
+* { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  font-size: 13.5px; color: var(--text); background: var(--bg);
+}
+.app { display: flex; width: 100%; height: 100%; }
+.sidebar {
+  width: 204px; flex: 0 0 204px; background: var(--sidebar);
+  border-right: 1px solid var(--border); padding: 18px 10px 14px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 16px; }
+.brand-badge {
+  width: 34px; height: 34px; border-radius: 9px;
+  background: linear-gradient(180deg, #55b3ff, #1876e6);
+  color: #fff; font-size: 18px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+.brand-name { font-size: 17px; font-weight: 700; letter-spacing: -.2px; }
+.nav-item {
+  display: flex; align-items: center; gap: 10px; padding: 6px 10px;
+  border-radius: 8px; cursor: pointer; transition: background .12s;
+  font-weight: 500; color: var(--text);
+}
+.nav-item:hover { background: var(--hover); }
+.nav-item.active { background: var(--accent); color: #fff; font-weight: 600; }
+.nav-icon {
+  width: 24px; height: 24px; border-radius: 6px; color: #fff;
+  display: flex; align-items: center; justify-content: center; font-size: 13px;
+  flex-shrink: 0;
+}
+.main {
+  flex: 1; min-width: 0; height: 100%; overflow-y: auto;
+  padding: 18px 28px 32px;
+}
+.main::-webkit-scrollbar { width: 6px; }
+.main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+.main::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+.page-title {
+  text-align: center; font-size: 14px; font-weight: 600; margin: 0 0 16px;
+}
+.hero {
+  position: relative; overflow: hidden; border-radius: 16px; padding: 20px 24px;
+  margin-bottom: 18px; min-height: 112px; display: flex; flex-direction: column;
+  justify-content: center; gap: 6px;
+}
+.hero-blue { background: linear-gradient(120deg, rgba(85,159,247,.16), rgba(105,178,255,.36)); }
+.hero-purple { background: linear-gradient(120deg, rgba(162,141,255,.22), rgba(255,146,177,.24)); }
+.hero-teal { background: linear-gradient(120deg, rgba(44,205,165,.18), rgba(80,157,255,.22)); }
+.hero h1 { margin: 0; font-size: 22px; font-weight: 600; }
+.hero .sub { font-size: 12px; color: var(--text2); }
+.section-hd {
+  display: flex; align-items: center; justify-content: space-between;
+  margin: 16px 2px 8px; font-size: 13px; font-weight: 600; color: var(--text);
+}
+.card {
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow); overflow: hidden; margin-bottom: 14px;
+}
+.row {
+  display: flex; align-items: center; gap: 12px; padding: 11px 16px;
+  transition: background .1s;
+}
+.row + .row { border-top: 1px solid var(--border); }
+.row.clickable { cursor: pointer; }
+.row.clickable:hover { background: var(--hover); }
+.badge {
+  width: 32px; height: 32px; border-radius: 9px; color: #fff; font-weight: 700;
+  font-size: 13px; display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.b-blue { background: linear-gradient(180deg, #55b3ff, #1876e6); }
+.b-amber { background: linear-gradient(180deg, #ffc451, #f78c0c); }
+.b-coral { background: linear-gradient(180deg, #ff967d, #f05666); }
+.b-green { background: linear-gradient(180deg, #41cfa4, #129577); }
+.b-purple { background: linear-gradient(180deg, #b48bfa, #8058dd); }
+.row-body { flex: 1; min-width: 0; }
+.row-title { font-size: 13.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-desc { font-size: 11.5px; color: var(--text2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-extra { font-size: 12px; color: var(--text2); margin-right: 6px; white-space: nowrap; }
+.switch {
+  position: relative; width: 42px; height: 24px; border-radius: 12px;
+  background: var(--toggle-off); cursor: pointer; flex-shrink: 0;
+  transition: background .16s;
+}
+.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+  border-radius: 50%; background: #fff; transition: transform .16s;
+  box-shadow: 0 1px 2px rgba(0,0,0,.22);
+}
+.switch.on { background: var(--accent); }
+.switch.on::after { transform: translateX(18px); }
+.switch.disabled { opacity: .4; pointer-events: none; }
+.seg {
+  display: inline-flex; background: var(--control); border-radius: 16px; padding: 2px;
+  gap: 2px; flex-shrink: 0;
+}
+.seg.disabled { opacity: .45; pointer-events: none; }
+.seg button {
+  border: 0; background: transparent; color: var(--text2); font: inherit;
+  font-size: 12.5px; padding: 5px 14px; border-radius: 14px; cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
+.btn {
+  border: 0; background: var(--control); color: var(--text); font: inherit;
+  font-size: 12px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+  transition: background .12s, opacity .12s; white-space: nowrap;
+}
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); color: #fff; font-weight: 600; }
+.btn.primary:hover { opacity: .9; }
+.btn:disabled { opacity: .45; pointer-events: none; }
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px; }
+.tile {
+  background: var(--control); border-radius: 10px; padding: 12px 10px; text-align: center;
+  cursor: pointer; transition: background .12s;
+}
+.tile:hover { background: var(--hover); }
+.tile .val { font-size: 20px; font-weight: 600; }
+.tile .lbl { font-size: 11.5px; color: var(--text2); margin-top: 4px; }
+.stepper { display: inline-flex; align-items: center; gap: 6px; }
+.stepper button {
+  width: 30px; height: 30px; border-radius: 8px; border: 0; background: var(--control);
+  color: var(--text); font-size: 16px; cursor: pointer;
+}
+.stepper button:hover { background: var(--hover); }
+.stepper span { width: 28px; text-align: center; font-weight: 600; }
+.theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.theme-card {
+  background: var(--card); border: 1.5px solid var(--border); border-radius: 12px;
+  padding: 12px; cursor: pointer; transition: border-color .12s, background .12s;
+}
+.theme-card:hover { border-color: var(--accent); }
+.theme-card.active { border-color: var(--accent); background: rgba(6,117,236,.06); }
+.swatch {
+  height: 36px; border-radius: 8px; display: flex; align-items: center; gap: 6px;
+  padding: 0 8px; border: 1px solid rgba(128,128,128,.25); font-size: 12px;
+}
+.swatch-pill { padding: 3px 9px; border-radius: 5px; color: #fff; font-weight: 600; }
+.theme-name {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 8px; font-size: 13px; font-weight: 500;
+}
+.progress { height: 6px; border-radius: 3px; background: var(--control); overflow: hidden; margin-top: 8px; }
+.progress-bar { height: 100%; border-radius: 3px; background: var(--ok); transition: width .2s; }
+.detail-hd { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.back-btn {
+  width: 34px; height: 34px; border-radius: 8px; border: 0; background: var(--control);
+  color: var(--text); font-size: 16px; cursor: pointer;
+}
+.back-btn:hover { background: var(--hover); }
+.kv { display: flex; justify-content: space-between; gap: 16px; padding: 8px 16px; font-size: 12.5px; }
+.kv + .kv { border-top: 1px solid var(--border); }
+.kv .k { color: var(--text2); flex-shrink: 0; }
+.kv .v { text-align: right; word-break: break-word; }
+.preview-box {
+  display: flex; align-items: flex-start; gap: 20px; flex-wrap: wrap;
+}
+.preview-input { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 2px; min-width: 140px; }
+.preview-inline { border-bottom: 2px solid var(--text); padding: 0 2px; }
+.preview-caret { width: 2px; height: 22px; background: #2684fa; display: inline-block; margin-left: 2px; }
+.mini-cand {
+  border-radius: 9px; padding: 6px 8px; border: 1px solid; font-size: 12px;
+  min-width: 220px; max-width: 100%;
+}
+.mini-pre { font-size: 11px; padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid rgba(128,128,128,.25); }
+.mini-items { display: flex; gap: 4px; }
+.mini-items.vert { flex-direction: column; }
+.mini-item { display: flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+.toast {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+  background: var(--accent); color: #fff; padding: 8px 18px; border-radius: 18px;
+  font-size: 12.5px; box-shadow: 0 4px 16px rgba(0,0,0,.22);
+  opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 99;
+}
+.toast.show { opacity: 1; }
+.chev { color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-badge">客</div>
+      <div class="brand-name">hkrime</div>
+    </div>
+    <div id="nav"></div>
+  </aside>
+  <main class="main" id="main"></main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const NAV = [
+  { id: 0, name: '常规', icon: '⚙', color: '#728094' },
+  { id: 1, name: '方案', icon: '拼', color: '#f68a2d' },
+  { id: 2, name: '候选窗', icon: '▤', color: '#1385f7' },
+  { id: 3, name: '主题', icon: '◐', color: '#a356de' },
+  { id: 4, name: '引导', icon: '✦', color: '#22ad76' },
+];
+const BADGE_CLS = ['b-blue', 'b-green', 'b-purple', 'b-coral', 'b-amber'];
+
+let S = null;
+let curPage = 0;
+let detailSchemaId = null;
+let busyStatus = '';
+let busyProgress = 0;
+let toastTimer = null;
+
+function post(action, data = {}) {
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.postMessage({ action, ...data });
+  }
+}
+
+function showToast(msg) {
+  if (!msg) return;
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function applyDarkClass() {
+  if (!S) return;
+  const m = S.config.color_mode;
+  const dark = m === 'dark' || (m === 'auto' && S.sys_dark);
+  document.documentElement.classList.toggle('dark', !!dark);
+}
+
+function saveConfig(patch) {
+  Object.assign(S.config, patch);
+  applyDarkClass();
+  render();
+  post('saveConfig', { config: S.config });
+}
+
+function saveSchemaOverride(sid, key, val) {
+  if (!S.config.schemas) S.config.schemas = {};
+  if (!S.config.schemas[sid]) S.config.schemas[sid] = {};
+  S.config.schemas[sid][key] = val;
+  render();
+  post('saveConfig', { config: S.config });
+}
+
+function toggleSchema(sid) {
+  const s = S.schemas.find(x => x.id === sid);
+  if (!s || s.support_level === 0) return;
+  const arr = S.config.enabled_schemas.slice();
+  const idx = arr.indexOf(sid);
+  if (idx >= 0) {
+    if (arr.length <= 1) { showToast('至少保留一个启用的输入方案'); return; }
+    arr.splice(idx, 1);
+    if (S.config.active_schema === sid) S.config.active_schema = arr[0];
+    showToast('已停用 ' + s.name);
+  } else {
+    arr.push(sid);
+    showToast('已启用 ' + s.name);
+  }
+  S.config.enabled_schemas = arr;
+  S.schemas.forEach(x => {
+    x.enabled = arr.includes(x.id);
+    x.active = x.id === S.config.active_schema;
+  });
+  render();
+  post('saveConfig', { config: S.config });
+}
+
+function useSchema(sid) {
+  const s = S.schemas.find(x => x.id === sid);
+  if (!s || s.support_level === 0) return;
+  if (!S.config.enabled_schemas.includes(sid)) S.config.enabled_schemas.push(sid);
+  S.config.active_schema = sid;
+  S.schemas.forEach(x => {
+    x.enabled = S.config.enabled_schemas.includes(x.id);
+    x.active = x.id === sid;
+  });
+  showToast('已切换至 ' + s.name);
+  render();
+  post('saveConfig', { config: S.config });
+}
+
+function renderNav() {
+  document.getElementById('nav').innerHTML = NAV.map(n => `
+    <div class="nav-item ${curPage === n.id ? 'active' : ''}" data-page="${n.id}">
+      <div class="nav-icon" style="background:${n.color}">${n.icon}</div>
+      <span>${n.name}</span>
+    </div>
+  `).join('');
+  document.querySelectorAll('.nav-item').forEach(el => {
+    el.onclick = () => {
+      curPage = Number(el.dataset.page);
+      detailSchemaId = null;
+      render();
+    };
+  });
+}
+
+function renderGeneral() {
+  const c = S.config;
+  const sample = c.traditional ? '山間雲起時' : '山间云起时';
+  return `
+    <div class="page-title">常规</div>
+    <div class="hero hero-blue">
+      <h1>${sample}</h1>
+      <div style="margin-top:8px">
+        <div class="seg">
+          <button class="${!c.traditional ? 'active' : ''}" onclick="saveConfig({traditional:false})">简体</button>
+          <button class="${c.traditional ? 'active' : ''}" onclick="saveConfig({traditional:true})">繁體</button>
+        </div>
+      </div>
+    </div>
+    <div class="section-hd"><span>输入辅助</span></div>
+    <div class="card">
+      <div class="row clickable" onclick="saveConfig({emoji:!S.config.emoji})">
+        <div class="badge b-amber">☺</div>
+        <div class="row-body"><div class="row-title">Emoji 联想</div><div class="row-desc">在候选中显示匹配的表情符号</div></div>
+        <div class="row-extra">😊 🎉</div>
+        <div class="switch ${c.emoji ? 'on' : ''}"></div>
+      </div>
+      <div class="row clickable" onclick="saveConfig({kaomoji:!S.config.kaomoji})">
+        <div class="badge b-coral">ツ</div>
+        <div class="row-body"><div class="row-title">颜文字联想</div><div class="row-desc">在候选中显示颜文字</div></div>
+        <div class="row-extra">(´・ω・\`)</div>
+        <div class="switch ${c.kaomoji ? 'on' : ''}"></div>
+      </div>
+      <div class="row clickable" onclick="saveConfig({custom_phrase:!S.config.custom_phrase})">
+        <div class="badge b-blue">短</div>
+        <div class="row-body"><div class="row-title">自定义短语</div><div class="row-desc">按自定义编码输入固定短语</div></div>
+        <div class="row-extra">custom_phrase.tsv</div>
+        <div class="switch ${c.custom_phrase ? 'on' : ''}"></div>
+      </div>
+    </div>
+    <div class="section-hd"><span>本地资源</span></div>
+    <div class="card">
+      <div class="tiles">
+        <div class="tile" onclick="curPage=1;render()">
+          <div class="val">${S.schemas.length}</div>
+          <div class="lbl">输入方案</div>
+        </div>
+        <div class="tile" onclick="curPage=4;render()">
+          <div class="val">${S.model_count}</div>
+          <div class="lbl">预测模型</div>
+        </div>
+        <div class="tile" onclick="post('openDir')">
+          <div class="val" style="font-size:14px;padding:4px 0">配置目录</div>
+          <div class="lbl">%APPDATA%\\hkrime</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSchemas() {
+  const active = S.schemas.find(s => s.active);
+  const enabledCnt = S.schemas.filter(s => s.enabled && s.support_level > 0).length;
+  return `
+    <div class="page-title">方案</div>
+    <div class="hero hero-blue">
+      <div class="sub">正在使用</div>
+      <h1>${esc(active ? active.name : '未选择')}</h1>
+      <div class="sub">已启用 ${enabledCnt} 个方案</div>
+    </div>
+    <div class="section-hd">
+      <span>输入方案</span>
+      <button class="btn" onclick="post('deploy',{full:false})">↻ 刷新</button>
+    </div>
+    <div class="card">
+      ${S.schemas.map((s, i) => {
+        const unsup = s.support_level === 0;
+        let sub = s.kind_label || s.id;
+        if (unsup) sub += ' · 桌面端不支持';
+        else if (s.support_level === 1) sub += ' · 兼容性受限';
+        const glyph = (s.name || '方').slice(0, 1);
+        return `
+        <div class="row clickable" onclick="detailSchemaId='${esc(s.id)}';render()">
+          <div class="badge ${BADGE_CLS[i % 5]}">${esc(glyph)}</div>
+          <div class="row-body">
+            <div class="row-title" style="${unsup ? 'color:var(--muted)' : ''}">${esc(s.name)}</div>
+            <div class="row-desc">${esc(sub)}</div>
+          </div>
+          ${s.enabled && !unsup ? (
+            s.active
+              ? `<span style="font-size:12px;color:var(--muted);padding:0 8px">使用中</span>`
+              : `<button class="btn" onclick="event.stopPropagation();useSchema('${esc(s.id)}')">使用</button>`
+          ) : ''}
+          <div class="switch ${s.enabled && !unsup ? 'on' : ''} ${unsup ? 'disabled' : ''}"
+               onclick="event.stopPropagation();toggleSchema('${esc(s.id)}')"></div>
+          <span class="chev">›</span>
+        </div>`;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderSchemaDetail() {
+  const s = S.schemas.find(x => x.id === detailSchemaId);
+  if (!s) { detailSchemaId = null; return renderSchemas(); }
+  const unsup = s.support_level === 0;
+  const ov = (S.config.schemas && S.config.schemas[s.id]) || {};
+  const grammarOn = ov.grammar !== undefined ? ov.grammar : S.config.grammar;
+  const autoSel = ov.auto_select !== undefined ? ov.auto_select : s.table_auto_select;
+  const compOn = ov.completion !== undefined ? ov.completion : s.table_completion;
+  const maxLen = ov.max_code_length !== undefined ? ov.max_code_length : s.table_max_code_length;
+  const nextLen = () => {
+    const lens = [0, 2, 3, 4, 5, 6];
+    const idx = lens.indexOf(maxLen);
+    return lens[(idx + 1) % lens.length];
+  };
+  return `
+    <div class="detail-hd">
+      <button class="back-btn" onclick="detailSchemaId=null;render()">←</button>
+      <div>
+        <div style="font-size:18px;font-weight:600">${esc(s.name)}</div>
+        <div style="font-size:12px;color:var(--text2)">${esc(s.kind_label || s.id)}${s.version ? ' · v' + esc(s.version) : ''}</div>
+      </div>
+      <div style="margin-left:auto">
+        ${s.support_level > 0 ? `<button class="btn ${s.active ? '' : 'primary'}" ${s.active ? 'disabled' : ''} onclick="useSchema('${esc(s.id)}')">${s.active ? '使用中' : '使用'}</button>` : ''}
+      </div>
+    </div>
+    <div class="card">
+      <div class="row clickable" onclick="${unsup ? '' : `toggleSchema('${esc(s.id)}')`}">
+        <div class="row-body">
+          <div class="row-title">启用方案</div>
+          ${s.support_level !== 2 ? `<div class="row-desc">${unsup ? '桌面端已禁用：需在 [schema].layouts 声明 qwerty 或 physic' : '兼容性受限：仅在物理键映射下有限使用'}</div>` : ''}
+        </div>
+        <div class="switch ${s.enabled && !unsup ? 'on' : ''} ${unsup ? 'disabled' : ''}"></div>
+      </div>
+    </div>
+    ${s.has_table && !unsup ? `
+    <div class="section-hd"><span>码表输入</span></div>
+    <div class="card">
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','auto_select',${!autoSel})">
+        <div class="row-body"><div class="row-title">满码自动上屏（顶功）</div><div class="row-desc">满码时自动提交唯一匹配的候选</div></div>
+        <div class="switch ${autoSel ? 'on' : ''}"></div>
+      </div>
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','completion',${!compOn})">
+        <div class="row-body"><div class="row-title">编码补全提示</div><div class="row-desc">输入前几码即可显示含后续编码的候选</div></div>
+        <div class="switch ${compOn ? 'on' : ''}"></div>
+      </div>
+      <div class="row">
+        <div class="row-body"><div class="row-title">最大码长</div><div class="row-desc">满码后再输入下一码，会确认上一段首选</div></div>
+        <button class="btn" onclick="saveSchemaOverride('${esc(s.id)}','max_code_length',${nextLen()})">${maxLen > 0 ? maxLen + ' 码' : '不限'}</button>
+      </div>
+    </div>` : ''}
+    ${(s.kind === 'phonetic' || s.kind === 'double_pinyin') && !unsup ? `
+    <div class="section-hd"><span>整句预测</span></div>
+    <div class="card">
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','grammar',${!grammarOn})">
+        <div class="row-body"><div class="row-title">整句语法模型</div><div class="row-desc">使用跨词语法优化整句候选</div></div>
+        <div class="switch ${grammarOn ? 'on' : ''}"></div>
+      </div>
+    </div>` : ''}
+    <div class="section-hd"><span>方案信息</span></div>
+    <div class="card">
+      <div class="kv"><span class="k">方案标识</span><span class="v">${esc(s.id)}</span></div>
+      ${s.author ? `<div class="kv"><span class="k">作者</span><span class="v">${esc(s.author)}</span></div>` : ''}
+      ${s.dictionary ? `<div class="kv"><span class="k">词库</span><span class="v">${esc(s.dictionary)}</span></div>` : ''}
+      ${s.layouts ? `<div class="kv"><span class="k">方案键盘</span><span class="v">${esc(s.layouts)}</span></div>` : ''}
+      ${s.description ? `<div class="kv"><span class="k">简介</span><span class="v">${esc(s.description)}</span></div>` : ''}
+    </div>
+  `;
+}
+
+function renderCandidate() {
+  const c = S.config;
+  const p = S.palette;
+  const words = ['你好', '拟好', '霓号', '你', '尼', '拟', '泥', '逆', '妮'].slice(0, c.page_size);
+  const cmts = ['ni hao', 'ni hao', 'ni hao', 'ni', 'ni', 'ni', 'ni', 'ni', 'ni'];
+  const showCmt = (i) => c.comment_mode === 'show' || (c.comment_mode === 'auto' && i < 2);
+  const prefix = c.traditional ? '山間的' : '山间的';
+  const inlineTxt = !c.inline_preedit ? '' : (c.preedit_style === 'preview' ? (c.traditional ? '雲' : '云') : 'yun');
+  return `
+    <div class="page-title">候选窗</div>
+    <div class="hero hero-blue">
+      <div class="sub">输入预览</div>
+      <div class="preview-box">
+        <div class="preview-input">
+          <span>${prefix}</span>
+          ${inlineTxt ? `<span class="preview-inline">${inlineTxt}</span>` : ''}
+          <span class="preview-caret"></span>
+        </div>
+        <div class="mini-cand" style="background:${p.bg};border-color:${p.border};color:${p.text}">
+          <div class="mini-pre" style="color:${p.preedit}">${c.preedit_style === 'preview' ? '你好' : 'ni hao'}</div>
+          <div class="mini-items ${c.horizontal ? '' : 'vert'}">
+            ${words.slice(0, c.horizontal ? Math.min(c.page_size, 5) : Math.min(c.page_size, 4)).map((w, i) => `
+              <div class="mini-item" style="${i === 0 ? `background:${p.selected_bg};color:${p.selected_text}` : ''}">
+                <span style="opacity:.75;font-size:11px">${i + 1}</span>
+                <span>${w}</span>
+                ${showCmt(i) ? `<span style="opacity:.7;font-size:10.5px">${cmts[i]}</span>` : ''}
+              </div>`).join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="section-hd"><span>候选排列</span></div>
+    <div class="card">
+      <div class="row">
+        <div class="badge b-blue">☷</div>
+        <div class="row-body"><div class="row-title">排列方向</div><div class="row-desc">候选词横排或竖排展示</div></div>
+        <div class="seg">
+          <button class="${c.horizontal ? 'active' : ''}" onclick="saveConfig({horizontal:true})">横排</button>
+          <button class="${!c.horizontal ? 'active' : ''}" onclick="saveConfig({horizontal:false})">竖排</button>
+        </div>
+      </div>
+      <div class="row">
+        <div class="badge b-amber">注</div>
+        <div class="row-body"><div class="row-title">候选拼音提示</div><div class="row-desc">自动超宽隐藏、关闭或始终显示</div></div>
+        <div class="seg">
+          <button class="${c.comment_mode === 'auto' ? 'active' : ''}" onclick="saveConfig({comment_mode:'auto'})">自动</button>
+          <button class="${c.comment_mode === 'off' ? 'active' : ''}" onclick="saveConfig({comment_mode:'off'})">关闭</button>
+          <button class="${c.comment_mode === 'show' ? 'active' : ''}" onclick="saveConfig({comment_mode:'show'})">始终</button>
+        </div>
+      </div>
+      <div class="row">
+        <div class="badge b-green">＃</div>
+        <div class="row-body"><div class="row-title">每页候选词</div><div class="row-desc">每页显示 3 至 9 个候选词</div></div>
+        <div class="stepper">
+          <button onclick="saveConfig({page_size:Math.max(3,S.config.page_size-1)})">−</button>
+          <span>${c.page_size}</span>
+          <button onclick="saveConfig({page_size:Math.min(9,S.config.page_size+1)})">+</button>
+        </div>
+      </div>
+    </div>
+    <div class="section-hd"><span>行内预编辑</span></div>
+    <div class="card">
+      <div class="row clickable" onclick="saveConfig({inline_preedit:!S.config.inline_preedit})">
+        <div class="badge b-purple">文</div>
+        <div class="row-body"><div class="row-title">在输入框中预览</div><div class="row-desc">输入编码直接显示在输入框中</div></div>
+        <div class="switch ${c.inline_preedit ? 'on' : ''}"></div>
+      </div>
+      <div class="row">
+        <div class="badge b-coral">字</div>
+        <div class="row-body"><div class="row-title">预览内容</div><div class="row-desc">输入编码还是首选词</div></div>
+        <div class="seg ${!c.inline_preedit ? 'disabled' : ''}">
+          <button class="${c.preedit_style !== 'preview' ? 'active' : ''}" onclick="saveConfig({preedit_style:'composition'})">输入编码</button>
+          <button class="${c.preedit_style === 'preview' ? 'active' : ''}" onclick="saveConfig({preedit_style:'preview'})">首选词</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderThemes() {
+  const c = S.config;
+  const cur = S.themes.find(t => t.id === c.color_scheme) || S.themes[0];
+  return `
+    <div class="page-title">主题</div>
+    <div class="hero hero-purple">
+      <h1>${esc(cur ? cur.name : '默认')}</h1>
+      <div style="margin-top:6px">
+        <div class="swatch" style="display:inline-flex;background:${S.palette.bg};border-color:${S.palette.border};color:${S.palette.text}">
+          <span class="swatch-pill" style="background:${S.palette.accent}">1 云</span>
+          <span>2 运</span>
+          <span>3 韵</span>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div class="badge b-purple">◐</div>
+        <div class="row-body"><div class="row-title">外观</div></div>
+        <div class="seg">
+          <button class="${c.color_mode === 'auto' ? 'active' : ''}" onclick="saveConfig({color_mode:'auto'})">自动</button>
+          <button class="${c.color_mode === 'light' ? 'active' : ''}" onclick="saveConfig({color_mode:'light'})">浅色</button>
+          <button class="${c.color_mode === 'dark' ? 'active' : ''}" onclick="saveConfig({color_mode:'dark'})">深色</button>
+        </div>
+      </div>
+    </div>
+    <div class="section-hd">
+      <span>候选窗配色</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" onclick="post('refreshThemes')">刷新</button>
+        <button class="btn" onclick="post('openThemesDir')">主题目录</button>
+      </div>
+    </div>
+    <div class="theme-grid">
+      ${S.themes.map(t => `
+        <div class="theme-card ${c.color_scheme === t.id ? 'active' : ''}" onclick="saveConfig({color_scheme:'${esc(t.id)}'})">
+          <div class="swatch" style="background:${t.bg};border-color:${t.border};color:${t.text}">
+            <span class="swatch-pill" style="background:${t.accent}">云</span>
+            <span>运</span>
+            <span>韵</span>
+          </div>
+          <div class="theme-name">
+            <span>${esc(t.name)}</span>
+            ${c.color_scheme === t.id ? '<span style="color:var(--accent)">✓</span>' : ''}
+          </div>
+        </div>`).join('')}
+    </div>
+  `;
+}
+
+function renderOnboarding() {
+  const ob = S.onboarding;
+  const done = (ob.schemas_ok ? 1 : 0) + (ob.tsf_ok ? 1 : 0) +
+               (ob.models[0].installed ? 1 : 0) + (ob.models[1].installed ? 1 : 0);
+  const pct = busyStatus ? Math.max(8, Math.round(busyProgress * 100)) : Math.round(done * 25);
+  return `
+    <div class="page-title">引导</div>
+    <div class="hero hero-teal">
+      <h1>${busyStatus ? '正在配置' : (done === 4 ? '一切就绪' : '设置 hkrime')}</h1>
+      <div class="sub">${esc(busyStatus || (done === 4 ? '已完成 4 / 4 项 · 按 Win+Space 切换至 HKRIME 开始输入' : `已完成 ${done} / 4 项 · 按下方步骤补齐方案、输入法服务与预测模型`))}</div>
+      <div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div>
+    </div>
+    <div class="section-hd"><span>输入与外观</span></div>
+    <div class="card">
+      <div class="row">
+        <div class="badge b-blue">字</div>
+        <div class="row-body">
+          <div class="row-title">高峰客语 · 雾凇拼音</div>
+          <div class="row-desc" style="color:${ob.schemas_ok ? 'var(--ok)' : 'var(--text2)'}">
+            ${ob.schemas_ok ? `已就绪（共 ${S.schemas.length} 个方案），保留用户词库` : '尚未安装内置方案与词典，点击右侧一键安装'}
+          </div>
+        </div>
+        <button class="btn ${ob.schemas_ok ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''} onclick="post('installSchemas')">${ob.schemas_ok ? '重新部署' : '安装方案'}</button>
+      </div>
+      <div class="row">
+        <div class="badge b-purple">✦</div>
+        <div class="row-body">
+          <div class="row-title">Windows TSF 输入法服务</div>
+          <div class="row-desc" style="color:${ob.tsf_ok ? 'var(--ok)' : 'var(--warn)'}">
+            ${ob.tsf_ok ? '已注册启用 · 按 Win+Space 切换输入法' : '未注册系统输入法服务，点击右侧授权注册'}
+          </div>
+        </div>
+        <button class="btn ${ob.tsf_ok ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''} onclick="${ob.tsf_ok ? 'curPage=3;render()' : "post('registerTsf')"}">${ob.tsf_ok ? '选主题' : '立即注册'}</button>
+      </div>
+    </div>
+    <div class="section-hd">
+      <span>整句预测模型</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn ${ob.models.every(m => m.installed) ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''} onclick="post('downloadModel',{index:-1})">${ob.models.every(m => m.installed) ? '全部更新' : '全部下载'}</button>
+        <button class="btn" onclick="post('openModelsDir')">模型目录</button>
+      </div>
+    </div>
+    <div class="card">
+      ${ob.models.map((m, i) => `
+        <div class="row">
+          <div class="badge ${i === 0 ? 'b-green' : 'b-amber'}">${i === 0 ? '客' : '普'}</div>
+          <div class="row-body">
+            <div class="row-title">${esc(m.title)} · ${esc(m.size_label)}</div>
+            <div class="row-desc" style="color:${m.installed ? 'var(--ok)' : 'var(--text2)'}">
+              ${m.installed ? `已安装（${esc(m.installed_size)}，SHA-256 校验通过）` : '未安装 · 下载后自动启用整句预测'}
+            </div>
+          </div>
+          <button class="btn ${m.installed ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''} onclick="post('downloadModel',{index:${i}})">${m.installed ? '重新下载' : '下载模型'}</button>
+        </div>`).join('')}
+    </div>
+    <div style="font-size:11.5px;color:var(--muted);padding:2px 4px">数据目录：${esc(S.user_dir)}</div>
+  `;
+}
+
+function render() {
+  if (!S) return;
+  renderNav();
+  const main = document.getElementById('main');
+  if (curPage === 0) main.innerHTML = renderGeneral();
+  else if (curPage === 1) main.innerHTML = detailSchemaId ? renderSchemaDetail() : renderSchemas();
+  else if (curPage === 2) main.innerHTML = renderCandidate();
+  else if (curPage === 3) main.innerHTML = renderThemes();
+  else main.innerHTML = renderOnboarding();
+}
+
+if (window.chrome && window.chrome.webview) {
+  window.chrome.webview.addEventListener('message', ev => {
+    const msg = ev.data;
+    if (!msg) return;
+    if (msg.type === 'state') {
+      S = msg.state;
+      if (typeof msg.page === 'number' && msg.page >= 0 && msg.page <= 4) {
+        curPage = msg.page;
+        detailSchemaId = null;
+      }
+      applyDarkClass();
+      render();
+    } else if (msg.type === 'progress') {
+      busyStatus = msg.status || '';
+      busyProgress = msg.progress || 0;
+      render();
+    } else if (msg.type === 'toast') {
+      showToast(msg.text);
+    }
+  });
+}
+post('ready');
+</script>
+</body>
+</html>

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
@@ -12,7 +13,9 @@
 #include <unordered_map>
 
 #define TOML_EXCEPTIONS 0
+#ifndef HKRIME_NO_CORE_ENGINE
 #include "hkrime/core_c_api.h"
+#endif
 #include "toml.hpp"
 
 namespace hkrime::win {
@@ -465,8 +468,16 @@ std::vector<ThemeOptionInfo> GetAllThemeOptions() {
 }
 
 bool IsWindowsDarkMode() {
+  static std::atomic<ULONGLONG> s_last_tick{0};
+  static std::atomic<int> s_cached{-1};
+  const ULONGLONG now = ::GetTickCount64();
+  const int prev = s_cached.load(std::memory_order_relaxed);
+  if (prev >= 0 && now - s_last_tick.load(std::memory_order_relaxed) < 2000) {
+    return prev != 0;
+  }
   DWORD val = 1;
   DWORD sz = sizeof(val);
+  bool dark = false;
   const LONG rc = ::RegGetValueW(
       HKEY_CURRENT_USER,
       L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -475,8 +486,10 @@ bool IsWindowsDarkMode() {
       nullptr,
       &val,
       &sz);
-  if (rc == ERROR_SUCCESS) return val == 0;
-  return false;
+  if (rc == ERROR_SUCCESS) dark = (val == 0);
+  s_cached.store(dark ? 1 : 0, std::memory_order_relaxed);
+  s_last_tick.store(now, std::memory_order_relaxed);
+  return dark;
 }
 
 ThemePalette ResolveThemePalette(const std::string& color_scheme, const std::string& color_mode) {
@@ -563,6 +576,7 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
 
   std::vector<std::string> installed;
   std::vector<std::string> native_installed;
+#ifndef HKRIME_NO_CORE_ENGINE
   if (engine) {
     const uint32_t n = hk_engine_schema_count(engine);
     for (uint32_t i = 0; i < n; ++i) {
@@ -574,6 +588,9 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
       if (sup == HK_DESKTOP_NATIVE) native_installed.emplace_back(sid);
     }
   }
+#else
+  (void)engine;
+#endif
 
   if (const auto* schemas = doc["schemas"].as_table()) {
     if (const auto* arr = (*schemas)["enabled"].as_array()) {
@@ -702,8 +719,7 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
     ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
     if (!ofs.good()) return false;
   }
-  return ::MoveFileExW(tmp.c_str(), target.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  return ::MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
 bool SaveActiveSchema(const std::string& user_dir, const std::string& schema_id) {
@@ -720,8 +736,7 @@ bool SaveActiveSchema(const std::string& user_dir, const std::string& schema_id)
     ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
     if (!ofs.good()) return false;
   }
-  return ::MoveFileExW(tmp.c_str(), target.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  return ::MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
 std::optional<SchemaPrefs> FindSchemaPrefs(const AppConfig& cfg, const std::string& schema_id) {
@@ -730,6 +745,7 @@ std::optional<SchemaPrefs> FindSchemaPrefs(const AppConfig& cfg, const std::stri
   return it->second;
 }
 
+#ifndef HKRIME_NO_CORE_ENGINE
 void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
                           const std::string& schema_id, bool private_mode) {
   if (!session) return;
@@ -780,5 +796,6 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
     hk_session_set_table_options(session, max_len, auto_sel, completion);
   }
 }
+#endif
 
 }  // namespace hkrime::win

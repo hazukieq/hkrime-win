@@ -1,7 +1,10 @@
 #pragma once
 
-#include <d2d1.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <dcomp.h>
 #include <dwrite.h>
+#include <dxgi1_2.h>
 #include <windows.h>
 
 #include <string>
@@ -72,8 +75,18 @@ class CandidateWindow {
   int VisiblePanelRows() const;
 
   HWND hwnd_ = nullptr;
-  ID2D1Factory* d2d_factory_ = nullptr;
-  ID2D1HwndRenderTarget* rt_ = nullptr;
+  ID2D1Factory1* d2d_factory_ = nullptr;
+  ID3D11Device* d3d_device_ = nullptr;
+  IDXGIDevice* dxgi_device_ = nullptr;
+  ID2D1Device* d2d_device_ = nullptr;
+  ID2D1DeviceContext* d2d_ctx_ = nullptr;
+  IDXGISwapChain1* swap_chain_ = nullptr;
+  IDCompositionDevice* dcomp_device_ = nullptr;
+  IDCompositionTarget* dcomp_target_ = nullptr;
+  IDCompositionVisual* dcomp_visual_ = nullptr;
+  ID2D1HwndRenderTarget* hwnd_rt_ = nullptr;
+  ID2D1RenderTarget* rt_ = nullptr;
+  bool use_dcomp_ = false;
   ID2D1SolidColorBrush* solid_brush_ = nullptr;
   IDWriteFactory* dw_factory_ = nullptr;
   IDWriteTextFormat* fmt_preedit_ = nullptr;
@@ -95,8 +108,11 @@ class CandidateWindow {
   int prev_active_tab_ = -1;
   D2D1_RECT_F panel_viewport_{};
   float row_height_ = 30.0f;
+  int win_x_ = -1000000;
+  int win_y_ = -1000000;
   int win_w_ = 260;
   int win_h_ = 160;
+  UINT last_dpi_ = 0;
 };
 
 }  // namespace hkrime::win

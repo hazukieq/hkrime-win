@@ -86,6 +86,8 @@ class HkrimeTextService final : public ITfTextInputProcessorEx,
   bool poll_timer_ = false;
   bool foreground_ = false;
   bool has_valid_tsf_caret_ = false;
+  bool has_sent_caret_ = false;
+  RECT last_sent_caret_{0, 0, 0, 0};
   UINT poll_interval_ = 0;
   bool composing_ = false;
   bool panel_open_ = false;

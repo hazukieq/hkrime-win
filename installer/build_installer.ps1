@@ -17,7 +17,7 @@ Write-Host "==> Staging HKRIME Windows installer payload..."
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "data") | Out-Null
 
-foreach ($bin in @("HkrimeServer.exe", "HkrimeTsf.dll")) {
+foreach ($bin in @("HkrimeServer.exe", "HkrimeSettings.exe", "HkrimeTsf.dll")) {
     $src = Join-Path $BuildPath $bin
     if (-not (Test-Path $src)) { throw "Missing build artifact: $src" }
     Copy-Item -Force $src (Join-Path $StageDir $bin)
