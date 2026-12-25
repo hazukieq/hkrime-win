@@ -17,15 +17,15 @@ struct PublicModelSpec {
   const char* sha256;
 };
 
-// Same public KenLM models & SHA-256 checksums as ibus-setup-hkrime.
-inline constexpr PublicModelSpec kPublicModels[2] = {
+// Same public models & SHA-256 checksums as hkrime-setup (hosted in hazukieq/hkrime-model).
+inline constexpr PublicModelSpec kPublicModels[4] = {
     {
         "hakka.klm",
         L"客语文法模型",
         L"客",
         0x2E9E6Bu,
         L"1.2 MB",
-        L"https://github.com/hazukieq/hkrime-ibus/releases/download/v1.6.0/hakka.klm",
+        L"https://github.com/hazukieq/hkrime-model/releases/latest/download/hakka.klm",
         "d68d88f5ef47d7b680efdb3dc445bd359e6479aa9610433a45a42cf5e5d2dc5a",
     },
     {
@@ -34,8 +34,26 @@ inline constexpr PublicModelSpec kPublicModels[2] = {
         L"汉",
         0xE05A47u,
         L"14 MB",
-        L"https://github.com/hazukieq/hkrime-ibus/releases/download/v1.6.0/zh-hans.klm",
+        L"https://github.com/hazukieq/hkrime-model/releases/latest/download/zh-hans.klm",
         "d5705a8f8efa41733f75ec4a61ee76331ca634150ff01ff5c3c5892a2b84ffbf",
+    },
+    {
+        "zh-hans_tlm.bin",
+        L"通用汉语神经模型",
+        L"汉",
+        0x3B82F6u,
+        L"7.6 MB",
+        L"https://github.com/hazukieq/hkrime-model/releases/latest/download/zh-hans_tlm.bin",
+        "7897296ff99223eb3bd5524262eb129de7037739cc9004284d741b772ec457ec",
+    },
+    {
+        "hkhw.bin",
+        L"手写识别模型",
+        L"写",
+        0xF59E0Bu,
+        L"6.1 MB",
+        L"https://github.com/hazukieq/hkrime-model/releases/latest/download/hkhw.bin",
+        "1650f745c6cb446520caff63a2864118ee0f8e290a59d77505b0f00beddaae10",
     },
 };
 

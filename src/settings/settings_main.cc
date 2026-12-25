@@ -523,7 +523,8 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   // Onboarding
   os << "\"onboarding\":{\"schemas_ok\":" << (schemas_ok ? "true" : "false")
      << ",\"tsf_ok\":" << (tsf_ok ? "true" : "false") << ",\"models\":[";
-  for (int i = 0; i < 2; ++i) {
+  const int model_count = static_cast<int>(std::size(hkrime::win::kPublicModels));
+  for (int i = 0; i < model_count; ++i) {
     if (i) os << ",";
     const auto& spec = hkrime::win::kPublicModels[i];
     const auto mp = models_dir / spec.filename;
@@ -796,16 +797,19 @@ struct AppState {
       if (const auto* iv = root.Find("index"); iv && iv->kind == JVal::kNum) {
         idx = static_cast<int>(iv->num);
       }
+      const int model_count = static_cast<int>(std::size(hkrime::win::kPublicModels));
       std::vector<int> targets;
-      if (idx >= 0 && idx < 2) {
+      if (idx >= 0 && idx < model_count) {
         targets.push_back(idx);
       } else {
         std::error_code ec;
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < model_count; ++i) {
           const auto p = std::filesystem::path(user_dir) / "models" / hkrime::win::kPublicModels[i].filename;
           if (!std::filesystem::is_regular_file(p, ec)) targets.push_back(i);
         }
-        if (targets.empty()) targets = {0, 1};
+        if (targets.empty()) {
+          for (int i = 0; i < model_count; ++i) targets.push_back(i);
+        }
       }
       PostProgress(L"正在准备下载语言模型…", 0.05f);
       std::thread([this, targets = std::move(targets)]() {

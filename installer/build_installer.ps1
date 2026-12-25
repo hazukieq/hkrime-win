@@ -23,7 +23,7 @@ foreach ($bin in @("HkrimeServer.exe", "HkrimeSettings.exe", "HkrimeTsf.dll")) {
     Copy-Item -Force $src (Join-Path $StageDir $bin)
 }
 
-foreach ($sub in @("schemas", "dicts", "conv")) {
+foreach ($sub in @("schemas", "dicts", "conv", "assoc")) {
     $src = Join-Path $DataDir $sub
     if (Test-Path $src) {
         Copy-Item -Recurse -Force $src (Join-Path $StageDir "data\$sub")
@@ -31,6 +31,19 @@ foreach ($sub in @("schemas", "dicts", "conv")) {
     } else {
         Write-Warning "Optional data directory not found: $src"
     }
+}
+$scoringSrc = Join-Path $DataDir "scoring_profile.toml"
+if (Test-Path $scoringSrc) {
+    Copy-Item -Force $scoringSrc (Join-Path $StageDir "data\scoring_profile.toml")
+}
+
+# Hard privacy guard: strip & assert zero private/personal files ever enter installer payload
+$forbidden = Get-ChildItem -Recurse -File (Join-Path $StageDir "data") -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -match '(?i)(personal|private|userdb|\.hkudb|hakka_nlm|bilingual_lm|neural_cache)'
+}
+if ($forbidden) {
+    $names = ($forbidden | ForEach-Object { $_.FullName }) -join ", "
+    throw "PRIVACY GUARD: Refusing to package private/personal files: $names"
 }
 
 $isccCandidates = @(
