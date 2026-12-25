@@ -702,6 +702,12 @@ function renderGeneral() {
         <div class="example">( ˶ᵔ ᵕ ᵔ˶ )</div>
         <div class="switch ${c.kaomoji ? 'on' : ''}"></div>
       </div>
+      <div class="row clickable" title="在候选中附带英文单词（关闭后仅保留中文）" onclick="saveConfig({english_mix:!S.config.english_mix})">
+        <div class="symbol-tile mint">En</div>
+        <div class="row-body"><div class="row-title">中英混输</div></div>
+        <div class="example">WiFi / GitHub</div>
+        <div class="switch ${c.english_mix ? 'on' : ''}"></div>
+      </div>
       <div class="row clickable" title="按自定义编码输入固定短语" onclick="saveConfig({custom_phrase:!S.config.custom_phrase})">
         <div class="symbol-tile azure">短</div>
         <div class="row-body"><div class="row-title">自定义短语</div></div>

@@ -65,6 +65,7 @@ struct AppConfig {
   bool emoji = true;
   bool kaomoji = true;  // ywz
   bool custom_phrase = true;
+  bool english_mix = true;
   bool grammar = true;
   bool neural_lm = true;
   bool fuzzy_mn = false;

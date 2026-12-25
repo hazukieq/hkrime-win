@@ -403,6 +403,7 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   os << "\"emoji\":" << (cfg.emoji ? "true" : "false") << ",";
   os << "\"kaomoji\":" << (cfg.kaomoji ? "true" : "false") << ",";
   os << "\"custom_phrase\":" << (cfg.custom_phrase ? "true" : "false") << ",";
+  os << "\"english_mix\":" << (cfg.english_mix ? "true" : "false") << ",";
   os << "\"grammar\":" << (cfg.grammar ? "true" : "false") << ",";
   os << "\"neural_lm\":" << (cfg.neural_lm ? "true" : "false") << ",";
   os << "\"fuzzy_mn\":" << (cfg.fuzzy_mn ? "true" : "false") << ",";
@@ -551,6 +552,7 @@ void ApplyConfigFromJson(const std::string& user_dir, const JVal& jc) {
   rd_bool("emoji", &cfg.emoji);
   rd_bool("kaomoji", &cfg.kaomoji);
   rd_bool("custom_phrase", &cfg.custom_phrase);
+  rd_bool("english_mix", &cfg.english_mix);
   rd_bool("grammar", &cfg.grammar);
   rd_bool("neural_lm", &cfg.neural_lm);
   rd_bool("fuzzy_mn", &cfg.fuzzy_mn);

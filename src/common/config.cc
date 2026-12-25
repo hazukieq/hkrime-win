@@ -633,6 +633,7 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
     if (auto v = (*inp)["emoji"].value<bool>()) cfg.emoji = *v;
     if (auto v = (*inp)["kaomoji"].value<bool>()) cfg.kaomoji = *v;
     if (auto v = (*inp)["custom_phrase"].value<bool>()) cfg.custom_phrase = *v;
+    if (auto v = (*inp)["english_mix"].value<bool>()) cfg.english_mix = *v;
     if (auto v = (*inp)["grammar"].value<bool>()) cfg.grammar = *v;
     if (auto v = (*inp)["neural_lm"].value<bool>()) cfg.neural_lm = *v;
     if (auto v = (*inp)["fuzzy_mn"].value<bool>()) cfg.fuzzy_mn = *v;
@@ -666,6 +667,7 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
   os << "emoji = " << (cfg.emoji ? "true" : "false") << "\n";
   os << "kaomoji = " << (cfg.kaomoji ? "true" : "false") << "\n";
   os << "custom_phrase = " << (cfg.custom_phrase ? "true" : "false") << "\n";
+  os << "english_mix = " << (cfg.english_mix ? "true" : "false") << "\n";
   os << "grammar = " << (cfg.grammar ? "true" : "false") << "\n";
   os << "neural_lm = " << (cfg.neural_lm ? "true" : "false") << "\n";
   os << "fuzzy_mn = " << (cfg.fuzzy_mn ? "true" : "false") << "\n";
@@ -756,12 +758,13 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
   const uint32_t mask = HK_FLAG_GRAMMAR | HK_FLAG_NEURAL_LM | HK_FLAG_NEURAL_MANDARIN |
                         HK_FLAG_NEURAL_LEARNING | HK_FLAG_PERSONAL_CORPUS |
                         HK_FLAG_TRADITIONAL | HK_FLAG_EMOJI | HK_FLAG_KAOMOJI |
-                        HK_FLAG_CUSTOM_PHRASE | HK_FLAG_PRIVATE_MODE;
+                        HK_FLAG_CUSTOM_PHRASE | HK_FLAG_ENGLISH_MIX | HK_FLAG_PRIVATE_MODE;
   uint32_t flags = 0;
   if (cfg.traditional) flags |= HK_FLAG_TRADITIONAL;
   if (cfg.emoji) flags |= HK_FLAG_EMOJI;
   if (cfg.kaomoji) flags |= HK_FLAG_KAOMOJI;
   if (cfg.custom_phrase) flags |= HK_FLAG_CUSTOM_PHRASE;
+  if (cfg.english_mix) flags |= HK_FLAG_ENGLISH_MIX;
   if (private_mode) flags |= HK_FLAG_PRIVATE_MODE;
   if (sentence) {
     if (grammar) flags |= HK_FLAG_GRAMMAR;
