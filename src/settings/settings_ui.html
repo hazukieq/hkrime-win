@@ -3,41 +3,51 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HKRIME 设置</title>
+<title>hkrime 输入法首选项</title>
 <style>
 :root {
   --bg: #fafafa;
-  --sidebar: #f2f3f5;
+  --rail: rgba(0, 0, 0, .048);
   --card: #ffffff;
-  --border: #e5e7eb;
+  --popover: #ffffff;
+  --border: rgba(0, 0, 0, .08);
+  --sep: rgba(0, 0, 0, .10);
   --text: #1d1d1f;
-  --text2: #6b7280;
-  --muted: #9ca3af;
-  --hover: #e9ebef;
-  --control: #eceef2;
-  --toggle-off: #c7ccd6;
+  --text2: rgba(0, 0, 0, .58);
+  --muted: rgba(0, 0, 0, .42);
+  --hover: rgba(0, 0, 0, .055);
+  --picker-bg: rgba(0, 0, 0, .08);
+  --control: rgba(0, 0, 0, .07);
+  --toggle-off: rgba(0, 0, 0, .20);
   --accent: #0675ec;
+  --accent-link: #1c71d8;
   --accent-fg: #ffffff;
   --ok: #16aa80;
   --warn: #e05a47;
-  --shadow: 0 1px 2px rgba(0,0,0,.04);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 0 0 1px rgba(0, 0, 0, .06);
+  --theme-shadow: 0 1px 3px rgba(0, 0, 0, .10), 0 0 0 1px rgba(0, 0, 0, .06);
 }
 html.dark {
-  --bg: #1e1e22;
-  --sidebar: #18181b;
-  --card: #26262b;
-  --border: #36363d;
-  --text: #f3f4f6;
-  --text2: #a1a7b3;
-  --muted: #717682;
-  --hover: #303037;
-  --control: #303037;
-  --toggle-off: #4b505c;
-  --accent: #3584e4;
+  --bg: #242424;
+  --rail: rgba(255, 255, 255, .048);
+  --card: #303030;
+  --popover: #363636;
+  --border: rgba(255, 255, 255, .09);
+  --sep: rgba(255, 255, 255, .11);
+  --text: #f3f3f3;
+  --text2: rgba(255, 255, 255, .64);
+  --muted: rgba(255, 255, 255, .44);
+  --hover: rgba(255, 255, 255, .07);
+  --picker-bg: rgba(255, 255, 255, .10);
+  --control: rgba(255, 255, 255, .10);
+  --toggle-off: rgba(255, 255, 255, .24);
+  --accent: #0675ec;
+  --accent-link: #78aeed;
   --accent-fg: #ffffff;
   --ok: #2ccda5;
   --warn: #f06a58;
-  --shadow: 0 1px 3px rgba(0,0,0,.25);
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, .28), 0 0 0 1px rgba(255, 255, 255, .07);
+  --theme-shadow: 0 1px 3px rgba(0, 0, 0, .30), 0 0 0 1px rgba(255, 255, 255, .08);
 }
 * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
 html, body {
@@ -46,80 +56,151 @@ html, body {
   font-size: 13.5px; color: var(--text); background: var(--bg);
 }
 .app { display: flex; width: 100%; height: 100%; }
-.sidebar {
-  width: 204px; flex: 0 0 204px; background: var(--sidebar);
-  border-right: 1px solid var(--border); padding: 18px 10px 14px;
-  display: flex; flex-direction: column; gap: 4px;
+
+/* Sidebar (matches .hk-settings .rail + .navigation-sidebar) */
+.rail {
+  width: 194px; flex: 0 0 194px; background: var(--rail);
+  border-right: 1px solid var(--sep);
+  display: flex; flex-direction: column;
 }
-.brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 16px; }
-.brand-badge {
-  width: 34px; height: 34px; border-radius: 9px;
-  background: linear-gradient(180deg, #55b3ff, #1876e6);
-  color: #fff; font-size: 18px; font-weight: 700;
-  display: flex; align-items: center; justify-content: center;
+.brand {
+  display: flex; align-items: center; gap: 10px;
+  padding: 16px 18px 10px;
 }
-.brand-name { font-size: 17px; font-weight: 700; letter-spacing: -.2px; }
+.brand svg { width: 38px; height: 38px; flex-shrink: 0; border-radius: 9px; }
+.brand-name { font-size: 20px; font-weight: 700; letter-spacing: -.2px; }
+.nav-list { padding: 10px; display: flex; flex-direction: column; gap: 2px; }
 .nav-item {
-  display: flex; align-items: center; gap: 10px; padding: 6px 10px;
-  border-radius: 8px; cursor: pointer; transition: background .12s;
+  display: flex; align-items: center; gap: 10px; padding: 6px 9px;
+  border-radius: 7px; cursor: pointer; transition: background .12s;
   font-weight: 500; color: var(--text);
 }
 .nav-item:hover { background: var(--hover); }
-.nav-item.active { background: var(--accent); color: #fff; font-weight: 600; }
-.nav-icon {
+.nav-item.active { background: #0675ec; color: #fff; font-weight: 600; }
+.tile {
   width: 24px; height: 24px; border-radius: 6px; color: #fff;
-  display: flex; align-items: center; justify-content: center; font-size: 13px;
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.tile svg { width: 15px; height: 15px; fill: currentColor; }
+.tile.input { background: #728094; }
+.tile.schemes { background: #f68a2d; }
+.tile.popup { background: #1385f7; }
+.tile.colors { background: #a356de; }
+.tile.resources { background: #22ad76; }
+
+/* Right content pane */
+.content-col { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
+.topbar {
+  height: 44px; flex-shrink: 0; display: flex; align-items: center;
+  justify-content: center; position: relative; padding: 0 16px;
+}
+.topbar-title { font-size: 14px; font-weight: 700; }
+.topbar-back {
+  position: absolute; left: 12px; width: 32px; height: 32px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text);
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.topbar-back:hover { background: var(--hover); }
+.main {
+  flex: 1; min-width: 0; overflow-y: auto; padding: 4px 28px 30px;
+}
+.main-inner { max-width: 600px; margin: 0 auto; }
+.main::-webkit-scrollbar { width: 6px; }
+.main::-webkit-scrollbar-thumb { background: var(--sep); border-radius: 3px; }
+
+/* Scenery Hero Banner (matches .hk-settings .scenery) */
+.scenery {
+  position: relative; overflow: hidden; border-radius: 17px;
+  background: rgba(84, 159, 247, .14); min-height: 126px;
+  margin-bottom: 22px; display: flex; align-items: center;
+}
+.scenery.sky {
+  background: linear-gradient(105deg, rgba(85, 159, 247, .14) 34%, rgba(105, 178, 255, .75));
+}
+.scenery.palette {
+  background: linear-gradient(110deg, rgba(162, 141, 255, .18), rgba(255, 146, 177, .22));
+}
+.scenery.welcome {
+  background: linear-gradient(110deg, rgba(44, 205, 165, .15), rgba(80, 157, 255, .16));
+}
+.scenery-art {
+  position: absolute; top: 0; right: 0; height: 100%; width: 302px;
+  pointer-events: none; opacity: .91; display: flex; justify-content: flex-end;
+}
+.scenery-art svg { width: 100%; height: 100%; display: block; }
+.scenery-body {
+  position: relative; z-index: 1; padding: 14px 22px;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+  width: 100%;
+}
+.scenery-body.full-pad { padding: 8px 14px; }
+.caption-heading { font-size: 12px; font-weight: 700; opacity: .78; }
+.verse { font-size: 23px; font-weight: 700; letter-spacing: 2px; line-height: 1.25; }
+.title-1 { font-size: 24px; font-weight: 800; line-height: 1.2; }
+.title-2 { font-size: 19px; font-weight: 700; line-height: 1.25; }
+.caption { font-size: 12px; opacity: .78; }
+.dim-label { font-size: 12.5px; color: var(--text2); }
+
+/* Segmented control (matches .hk-settings .script-picker: white active pill!) */
+.script-picker {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 3px; background: var(--picker-bg); border-radius: 9px;
   flex-shrink: 0;
 }
-.main {
-  flex: 1; min-width: 0; height: 100%; overflow-y: auto;
-  padding: 18px 28px 32px;
+.script-picker.disabled { opacity: .45; pointer-events: none; }
+.script-picker button {
+  border: 0; background: transparent; color: var(--text); font: inherit;
+  font-size: 13px; font-weight: 500; padding: 2px 16px; min-height: 27px;
+  border-radius: 7px; cursor: pointer; transition: background .12s, box-shadow .12s;
+  white-space: nowrap;
 }
-.main::-webkit-scrollbar { width: 6px; }
-.main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
-.main::-webkit-scrollbar-thumb:hover { background: var(--muted); }
-.page-title {
-  text-align: center; font-size: 14px; font-weight: 600; margin: 0 0 16px;
+.script-picker button:hover:not(.active) { background: var(--hover); }
+.script-picker button.active {
+  background: var(--card); color: var(--text); font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .16);
 }
-.hero {
-  position: relative; overflow: hidden; border-radius: 16px; padding: 20px 24px;
-  margin-bottom: 18px; min-height: 112px; display: flex; flex-direction: column;
-  justify-content: center; gap: 6px;
+
+/* PreferencesGroup header + boxed-list card */
+.group-hd {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  margin: 18px 2px 8px;
 }
-.hero-blue { background: linear-gradient(120deg, rgba(85,159,247,.16), rgba(105,178,255,.36)); }
-.hero-purple { background: linear-gradient(120deg, rgba(162,141,255,.22), rgba(255,146,177,.24)); }
-.hero-teal { background: linear-gradient(120deg, rgba(44,205,165,.18), rgba(80,157,255,.22)); }
-.hero h1 { margin: 0; font-size: 22px; font-weight: 600; }
-.hero .sub { font-size: 12px; color: var(--text2); }
-.section-hd {
-  display: flex; align-items: center; justify-content: space-between;
-  margin: 16px 2px 8px; font-size: 13px; font-weight: 600; color: var(--text);
-}
+.group-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.group-desc { font-size: 12px; color: var(--text2); margin-top: 2px; }
+.group-actions { display: flex; align-items: center; gap: 6px; }
 .card {
-  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-  box-shadow: var(--shadow); overflow: hidden; margin-bottom: 14px;
+  background: var(--card); border-radius: 12px;
+  box-shadow: var(--card-shadow); overflow: hidden; margin-bottom: 16px;
 }
 .row {
-  display: flex; align-items: center; gap: 12px; padding: 11px 16px;
-  transition: background .1s;
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+  min-height: 52px; transition: background .1s;
 }
 .row + .row { border-top: 1px solid var(--border); }
 .row.clickable { cursor: pointer; }
 .row.clickable:hover { background: var(--hover); }
-.badge {
-  width: 32px; height: 32px; border-radius: 9px; color: #fff; font-weight: 700;
-  font-size: 13px; display: flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-}
-.b-blue { background: linear-gradient(180deg, #55b3ff, #1876e6); }
-.b-amber { background: linear-gradient(180deg, #ffc451, #f78c0c); }
-.b-coral { background: linear-gradient(180deg, #ff967d, #f05666); }
-.b-green { background: linear-gradient(180deg, #41cfa4, #129577); }
-.b-purple { background: linear-gradient(180deg, #b48bfa, #8058dd); }
+.row.dimmed .row-title, .row.dimmed .row-desc { opacity: .55; }
+.row.disabled-row { opacity: .48; pointer-events: none; }
 .row-body { flex: 1; min-width: 0; }
 .row-title { font-size: 13.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row-desc { font-size: 11.5px; color: var(--text2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row-extra { font-size: 12px; color: var(--text2); margin-right: 6px; white-space: nowrap; }
+.row-desc { font-size: 12px; color: var(--text2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-desc.wrap { white-space: normal; }
+.example { color: var(--text2); margin-right: 10px; font-size: 13px; white-space: nowrap; }
+.example.emoji { font-size: 18px; }
+
+/* Symbol tiles (matches .symbol-tile + azure/purple/mint/coral/amber) */
+.symbol-tile {
+  width: 32px; height: 32px; border-radius: 9px; color: #fff;
+  font-size: 16px; font-weight: 700; display: flex; align-items: center;
+  justify-content: center; flex-shrink: 0;
+}
+.symbol-tile.azure { background: linear-gradient(#55b3ff, #1876e6); }
+.symbol-tile.purple { background: linear-gradient(#b48bfa, #8058dd); }
+.symbol-tile.mint { background: linear-gradient(#41cfa4, #129577); }
+.symbol-tile.coral { background: linear-gradient(#ff967d, #f05666); }
+.symbol-tile.amber { background: linear-gradient(#ffc451, #f78c0c); }
+
+/* Switch */
 .switch {
   position: relative; width: 42px; height: 24px; border-radius: 12px;
   background: var(--toggle-off); cursor: pointer; flex-shrink: 0;
@@ -128,124 +209,311 @@ html, body {
 .switch::after {
   content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
   border-radius: 50%; background: #fff; transition: transform .16s;
-  box-shadow: 0 1px 2px rgba(0,0,0,.22);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .24);
 }
 .switch.on { background: var(--accent); }
 .switch.on::after { transform: translateX(18px); }
-.switch.disabled { opacity: .4; pointer-events: none; }
-.seg {
-  display: inline-flex; background: var(--control); border-radius: 16px; padding: 2px;
-  gap: 2px; flex-shrink: 0;
-}
-.seg.disabled { opacity: .45; pointer-events: none; }
-.seg button {
-  border: 0; background: transparent; color: var(--text2); font: inherit;
-  font-size: 12.5px; padding: 5px 14px; border-radius: 14px; cursor: pointer;
-  transition: background .12s, color .12s;
-}
-.seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
+.switch.disabled { opacity: .42; pointer-events: none; }
+
+/* Buttons */
 .btn {
   border: 0; background: var(--control); color: var(--text); font: inherit;
-  font-size: 12px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
-  transition: background .12s, opacity .12s; white-space: nowrap;
+  font-size: 12.5px; font-weight: 600; padding: 6px 14px; border-radius: 7px;
+  cursor: pointer; transition: background .12s, opacity .12s; white-space: nowrap;
 }
 .btn:hover { background: var(--hover); }
-.btn.primary { background: var(--accent); color: #fff; font-weight: 600; }
+.btn.flat { background: transparent; font-weight: 500; padding: 5px 10px; }
+.btn.flat:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); color: #fff; }
 .btn.primary:hover { opacity: .9; }
-.btn:disabled { opacity: .45; pointer-events: none; }
-.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px; }
-.tile {
-  background: var(--control); border-radius: 10px; padding: 12px 10px; text-align: center;
-  cursor: pointer; transition: background .12s;
+.btn.group-action {
+  color: var(--accent-link); background: transparent; border-radius: 9999px;
+  padding: 4px 12px; font-weight: 600;
 }
-.tile:hover { background: var(--hover); }
-.tile .val { font-size: 20px; font-weight: 600; }
-.tile .lbl { font-size: 11.5px; color: var(--text2); margin-top: 4px; }
-.stepper { display: inline-flex; align-items: center; gap: 6px; }
+.btn.group-action:hover { background: rgba(6, 117, 236, .12); }
+.btn.icon-btn {
+  width: 30px; height: 30px; padding: 0; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: var(--text);
+}
+.btn.icon-btn:hover { background: var(--hover); }
+.btn:disabled { opacity: .42; pointer-events: none; }
+
+/* Inventory bar + popover (matches .hk-settings .inventory & .resource-list) */
+.inventory {
+  display: flex; align-items: center; gap: 10px; padding: 6px 10px;
+  border-radius: 12px; background: var(--card); box-shadow: var(--card-shadow);
+  margin-bottom: 16px; position: relative;
+}
+.inv-btn {
+  flex: 1; border: 0; background: transparent; color: var(--text); font: inherit;
+  padding: 7px; border-radius: 8px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+}
+.inv-btn:hover { background: var(--hover); }
+.inv-btn .count { font-size: 20px; font-weight: 700; }
+.inv-sep { width: 1px; height: 26px; background: var(--sep); flex-shrink: 0; }
+.popover-backdrop {
+  position: fixed; inset: 0; z-index: 40;
+}
+.resource-popover {
+  position: absolute; bottom: calc(100% + 8px); width: 274px;
+  background: var(--popover); border-radius: 10px; padding: 6px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .18), 0 0 0 1px var(--border);
+  z-index: 50;
+}
+.resource-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 2px 6px 8px; font-weight: 700; font-size: 13px;
+}
+.resource-sep { height: 1px; background: var(--border); margin-bottom: 4px; }
+.resource-scroll { max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.resource-item {
+  display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 8px;
+}
+.resource-item:hover { background: var(--hover); }
+.resource-item .symbol-tile { width: 25px; height: 25px; font-size: 13px; border-radius: 7px; }
+.resource-item .rname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.resource-item .meta { color: var(--text2); font-size: 11.5px; white-space: nowrap; }
+
+/* Live candidate demo (matches .live-demo + .sample-menu) */
+.live-demo {
+  display: flex; gap: 6px; width: 100%; align-items: flex-start;
+  padding: 4px 6px;
+}
+.live-demo.horiz { flex-direction: column; }
+.live-demo.vert { flex-direction: row; align-items: center; gap: 24px; }
+.live-text { display: flex; flex-direction: column; gap: 4px; padding-left: 4px; }
+.live-line { display: flex; align-items: center; gap: 2px; }
+.inline-text { border-bottom: 2px solid currentColor; }
+.caret { width: 2px; height: 20px; background: #2684fa; display: inline-block; }
+.sample-menu-wrap { overflow-x: auto; max-width: 100%; padding: 4px 2px 6px; }
+.sample-menu {
+  display: inline-flex; gap: 2px; padding: 5px; border-radius: 11px;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, .13), 0 0 0 1px rgba(0, 0, 0, .07);
+  font-size: 13px; line-height: 1.3;
+}
+.sample-menu.vert { flex-direction: column; }
+.sample-menu .sm-item { padding: 3px 7px; border-radius: 6px; white-space: nowrap; }
+.sample-menu.vert .sm-item { padding: 1px 14px; }
+.sample-menu .sm-code { padding: 3px 7px; font-size: 12px; opacity: .78; }
+
+/* Stepper */
+.stepper { display: inline-flex; align-items: center; border-radius: 8px; background: var(--control); overflow: hidden; }
 .stepper button {
-  width: 30px; height: 30px; border-radius: 8px; border: 0; background: var(--control);
+  width: 30px; height: 30px; border: 0; background: transparent;
   color: var(--text); font-size: 16px; cursor: pointer;
 }
 .stepper button:hover { background: var(--hover); }
-.stepper span { width: 28px; text-align: center; font-weight: 600; }
-.theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.stepper span { min-width: 28px; text-align: center; font-weight: 600; }
+
+/* Theme grid (matches .theme-card) */
+.theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 12px; }
 .theme-card {
-  background: var(--card); border: 1.5px solid var(--border); border-radius: 12px;
-  padding: 12px; cursor: pointer; transition: border-color .12s, background .12s;
+  border-radius: 13px; border: 2px solid transparent;
+  background: var(--card); color: var(--text);
+  box-shadow: var(--theme-shadow);
+  padding: 10px 7px 8px; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  transition: border-color .12s, background .12s;
 }
-.theme-card:hover { border-color: var(--accent); }
-.theme-card.active { border-color: var(--accent); background: rgba(6,117,236,.06); }
-.swatch {
-  height: 36px; border-radius: 8px; display: flex; align-items: center; gap: 6px;
-  padding: 0 8px; border: 1px solid rgba(128,128,128,.25); font-size: 12px;
+.theme-card:hover { border-color: rgba(22, 129, 250, .45); }
+.theme-card.active { border-color: #1681fa; background: rgba(22, 129, 250, .08); }
+.theme-card .sample-menu { padding: 3px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,.10), 0 0 0 1px rgba(0,0,0,.06); }
+.theme-card .sample-menu .sm-item { padding: 3px 8px; font-size: 12.5px; }
+.theme-card-foot {
+  width: 100%; position: relative; text-align: center; font-size: 13px; font-weight: 500;
+  padding: 0 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.swatch-pill { padding: 3px 9px; border-radius: 5px; color: #fff; font-weight: 600; }
-.theme-name {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-top: 8px; font-size: 13px; font-weight: 500;
+.theme-card-check {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  opacity: 0; font-weight: 700;
 }
-.progress { height: 6px; border-radius: 3px; background: var(--control); overflow: hidden; margin-top: 8px; }
-.progress-bar { height: 100%; border-radius: 3px; background: var(--ok); transition: width .2s; }
-.detail-hd { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
-.back-btn {
-  width: 34px; height: 34px; border-radius: 8px; border: 0; background: var(--control);
-  color: var(--text); font-size: 16px; cursor: pointer;
+.theme-card.active .theme-card-check { opacity: 1; }
+
+/* Onboarding progress bar (matches .setup-meter, 190px wide) */
+.setup-meter {
+  width: 190px; height: 6px; border-radius: 5px;
+  background: var(--picker-bg); overflow: hidden;
 }
-.back-btn:hover { background: var(--hover); }
-.kv { display: flex; justify-content: space-between; gap: 16px; padding: 8px 16px; font-size: 12.5px; }
-.kv + .kv { border-top: 1px solid var(--border); }
-.kv .k { color: var(--text2); flex-shrink: 0; }
-.kv .v { text-align: right; word-break: break-word; }
-.preview-box {
-  display: flex; align-items: flex-start; gap: 20px; flex-wrap: wrap;
+.setup-meter-bar {
+  height: 100%; border-radius: 5px; background: var(--accent); transition: width .2s;
 }
-.preview-input { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 2px; min-width: 140px; }
-.preview-inline { border-bottom: 2px solid var(--text); padding: 0 2px; }
-.preview-caret { width: 2px; height: 22px; background: #2684fa; display: inline-block; margin-left: 2px; }
-.mini-cand {
-  border-radius: 9px; padding: 6px 8px; border: 1px solid; font-size: 12px;
-  min-width: 220px; max-width: 100%;
+.setup-meter.success .setup-meter-bar { background: #16aa80; }
+
+/* KV info rows */
+.kv-val {
+  color: var(--text2); font-size: 13px; text-align: right; max-width: 300px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  user-select: text; -webkit-user-select: text;
 }
-.mini-pre { font-size: 11px; padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid rgba(128,128,128,.25); }
-.mini-items { display: flex; gap: 4px; }
-.mini-items.vert { flex-direction: column; }
-.mini-item { display: flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+.chev { color: var(--muted); font-size: 16px; font-weight: 600; }
+.use-btn { min-width: 68px; text-align: center; }
+
 .toast {
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
-  background: var(--accent); color: #fff; padding: 8px 18px; border-radius: 18px;
-  font-size: 12.5px; box-shadow: 0 4px 16px rgba(0,0,0,.22);
+  background: rgba(29, 29, 31, .90); color: #fff; padding: 8px 18px; border-radius: 999px;
+  font-size: 12.5px; box-shadow: 0 4px 16px rgba(0, 0, 0, .25);
   opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 99;
 }
 .toast.show { opacity: 1; }
-.chev { color: var(--muted); font-size: 14px; }
 </style>
 </head>
 <body>
 <div class="app">
-  <aside class="sidebar">
+  <aside class="rail">
     <div class="brand">
-      <div class="brand-badge">客</div>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="16 16 76 76">
+        <rect x="17" y="17" width="74" height="74" rx="14" ry="14" fill="#FFFFFF" stroke="#D4D8DF" stroke-width="1.5"/>
+        <path d="M29.62 77.92 29.0 77.3Q32.7 74.8 35.85 71.65Q39.0 68.5 41.44 64.7Q40.19 63.19 38.71 61.68Q37.23 60.17 35.61 58.82Q34.52 59.49 33.32 60.14Q32.12 60.79 30.82 61.42L30.2 60.79Q35.35 57.62 39.36 52.91Q43.37 48.19 45.45 42.0L50.14 44.39Q49.83 45.07 48.94 45.07Q48.78 45.07 48.6 45.04Q48.42 45.02 48.16 44.97Q46.34 48.77 43.53 52.1Q40.71 55.43 36.45 58.24Q38.06 59.23 39.62 60.35Q41.18 61.47 42.64 62.67Q43.73 60.74 44.62 58.71Q45.5 56.68 46.18 54.49L50.92 56.73Q50.61 57.41 49.72 57.41Q49.57 57.41 49.38 57.38Q49.2 57.36 48.94 57.31Q47.43 61.16 45.04 64.7L45.45 65.12Q48.94 68.45 50.29 71.1Q51.65 73.76 51.65 75.43Q51.65 76.57 51.13 77.2Q50.61 77.82 49.88 77.82Q49.2 77.82 48.37 77.25Q47.69 74.75 46.34 72.12Q44.98 69.49 43.27 67.09Q40.87 70.11 37.51 72.8Q34.15 75.48 29.62 77.92ZM30.41 48.56 29.78 47.93Q34.52 45.02 38.16 40.38Q41.81 35.75 43.73 30.08L48.84 32.63Q48.52 33.36 47.64 33.36Q47.48 33.36 47.3 33.33Q47.12 33.3 46.86 33.25Q44.62 37.83 40.69 41.74Q36.76 45.64 30.41 48.56ZM49.62 53.4 49.2 51.94H53.6V53.4ZM53.6 37.63V39.08H51.02L50.61 37.63Z" fill="#141519" stroke="#141519" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="M54.4 77.34V30.18L58.27 30.6Q58.17 31.13 57.75 31.52Q57.33 31.91 56.39 32.07V35.94H67.28L69.58 32.54Q70.73 33.38 72.06 34.45Q73.4 35.52 74.66 36.62Q74.45 37.41 73.35 37.41H56.39V43.9H67.38L69.26 41.86L73.5 45.05Q73.24 45.31 72.67 45.6Q72.09 45.89 71.36 46.04V52.9L73.14 50.28Q74.18 51.07 75.34 52.01Q76.49 52.95 77.53 53.9Q77.33 54.68 76.23 54.68H71.36V62.58H71.57L73.56 59.65Q74.6 60.44 75.75 61.38Q76.91 62.32 77.95 63.26Q77.74 64.05 76.64 64.05H71.36V73.37Q71.36 73.84 71.49 74.13Q71.62 74.41 72.04 74.41H72.4Q72.61 74.41 72.77 74.39Q72.93 74.36 73.14 74.31Q73.71 74.05 74.08 73.21Q74.71 71.85 75.39 69.39Q76.07 66.93 76.44 64.73H77.12L77.17 73.63Q78.11 73.89 78.56 74.23Q79.0 74.57 79.0 75.2Q79.0 76.19 77.43 76.82Q75.86 77.45 72.98 77.45H70.99Q69.05 77.45 68.51 76.72Q67.96 75.98 67.96 74.36V64.05H56.39V76.35Q56.34 76.56 55.34 77.0Q54.85 77.22 54.4 77.34ZM56.39 62.58H67.96V54.68H56.39ZM56.39 53.21H67.96V45.47H56.39Z" fill="#141519" stroke="#141519" stroke-width="1.7" stroke-linejoin="round"/>
+      </svg>
       <div class="brand-name">hkrime</div>
     </div>
-    <div id="nav"></div>
+    <div class="nav-list" id="nav"></div>
   </aside>
-  <main class="main" id="main"></main>
+  <div class="content-col">
+    <header class="topbar">
+      <button class="topbar-back" id="backBtn" style="display:none" title="返回方案列表" onclick="closeDetail()">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M10.5 3L5.5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="topbar-title" id="pageTitle">常规</div>
+    </header>
+    <main class="main"><div class="main-inner" id="main"></div></main>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
+// Exact SVG illustrations from ibus-setup-hkrime
+const SVG_LANDSCAPE = `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 150" preserveAspectRatio="xMaxYMid slice">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#77baff"/><stop offset="1" stop-color="#ffe1bd"/>
+    </linearGradient>
+    <linearGradient id="mist">
+      <stop stop-color="white" stop-opacity="0"/><stop offset=".53" stop-color="white"/>
+    </linearGradient>
+    <mask id="fade"><rect width="360" height="150" fill="url(#mist)"/></mask>
+  </defs>
+  <g mask="url(#fade)">
+    <rect width="360" height="150" fill="url(#sky)"/>
+    <circle cx="261" cy="58" r="29" fill="#fff3c8"/>
+    <path fill="#98b8dc" d="M0 130L143 66L178 80L212 51L241 76L267 89L324 45L360 55V150H0Z"/>
+    <path fill="#6695c7" d="M0 150L130 89L149 95L187 72L252 109L288 88L337 66L360 74V150Z"/>
+    <path fill="#477db6" d="M0 150L134 110L174 93L211 110L249 115L320 81L360 63V150Z"/>
+    <path fill="#b6d9ef" d="M0 115H360V150H0Z"/>
+    <path fill="#f6f9ee" opacity=".85" d="M211 117h60l-45 2h-23zM250 123h37l-42 2zM151 129h84l-42 2z"/>
+    <path fill="#265e96" d="M360 81L322 94L284 119L245 133L224 150H360Z"/>
+    <path fill="#18436e" d="M360 100L338 110L309 116L269 150H360Z"/>
+    <path fill="none" stroke="#335e8f" stroke-width="1.6" stroke-linecap="round"
+      d="M164 40q6 -2 11 3q2 -6 8 -7M189 28q4 -1 7 2q2 -4 6 -5M212 38q3 -1 6 2q1 -3 5 -4"/>
+  </g>
+</svg>`;
+
+const SVG_KEYCAPS = `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 150" preserveAspectRatio="xMaxYMid slice">
+  <defs>
+    <linearGradient id="kb-blue" x2=".4" y2="1">
+      <stop stop-color="#78c5ff"/><stop offset="1" stop-color="#2777ef"/>
+    </linearGradient>
+    <linearGradient id="kb-white" x2=".4" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#eefaff"/>
+    </linearGradient>
+  </defs>
+  <circle cx="284" cy="50" r="105" fill="#5ac9bf" opacity=".12"/>
+  <circle cx="278" cy="54" r="84" fill="none" stroke="#53b9cb" opacity=".22"/>
+  <g font-size="41" font-family="'Microsoft YaHei UI',sans-serif" font-weight="bold" text-anchor="middle">
+    <g transform="translate(237 19) rotate(12 39 39)">
+      <rect y="10" width="78" height="78" rx="18" fill="#1756b4"/>
+      <rect y="6" width="78" height="78" rx="18" fill="#256bd1"/>
+      <rect width="78" height="78" rx="18" fill="url(#kb-blue)" stroke="#91d1ff"/>
+      <text x="39" y="54" fill="white">拼</text>
+    </g>
+    <g transform="translate(164 43) rotate(-12 39 39)">
+      <rect y="10" width="78" height="78" rx="18" fill="#79a8c7"/>
+      <rect y="6" width="78" height="78" rx="18" fill="#b7d6ea"/>
+      <rect width="78" height="78" rx="18" fill="url(#kb-white)" stroke="white"/>
+      <text x="39" y="54" fill="#246bc6">客</text>
+    </g>
+  </g>
+  <path fill="#f6ad32" d="M152 24q2 12 13 13q-11 2 -13 14q-1 -12 -13 -14q12 -1 13 -13"/>
+  <path fill="#20ac92" d="M309 109q1 8 10 10q-9 1 -10 10q-1 -9 -10 -10q9 -2 10 -10"/>
+  <circle cx="215" cy="23" r="4" fill="#41bfa9"/>
+  <circle cx="137" cy="111" r="5" fill="#6faafe"/>
+</svg>`;
+
+const SVG_SKY = `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 150" preserveAspectRatio="xMaxYMid meet">
+  <g fill="white" opacity=".57">
+    <path d="M192 111q-5 -18 15 -19a26 26 0 0 1 51 3q18 -1 16 16Z"/>
+    <path opacity=".65" d="M294 55q-1 -10 10 -11a17 17 0 0 1 34 2q9 0 10 9Z"/>
+  </g>
+  <path d="M74 60c27 40 109 18 84 -4s-38 40 52 9" stroke="#519be5" stroke-width="2.5"
+      fill="none" stroke-linecap="round" stroke-dasharray="5 7"/>
+  <path fill="#3476c9" d="M221 54l74 -33 -65 60z"/>
+  <path fill="#e2efff" d="M195 46l100 -25 -74 38z"/>
+  <path fill="#fff" d="M232 62l63 -41 -30 64z"/>
+  <path fill="#8bd2ff" d="M230 81l2 -19 10 7z"/>
+</svg>`;
+
+const SVG_PALETTE = (() => {
+  const specs = [[-55,'#fe9580'],[-29,'#ffbc46'],[-3,'#43c9a0'],[23,'#608ffb'],[49,'#a578ea']];
+  const cards = specs.map(([a, c]) => `
+    <g transform="rotate(${a} 245 118)">
+      <rect x="218" y="15" width="54" height="124" rx="10" fill="#514473" opacity=".13"/>
+      <rect x="218" y="12" width="54" height="124" rx="10" fill="#fff"/>
+      <rect x="222" y="16" width="46" height="42" rx="7" fill="${c}"/>
+      <rect x="222" y="62" width="46" height="25" rx="4" fill="${c}" opacity=".62"/>
+      <rect x="222" y="91" width="46" height="15" rx="3" fill="${c}" opacity=".29"/>
+    </g>`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 150" preserveAspectRatio="xMaxYMid slice">
+    <circle cx="244" cy="108" r="130" fill="#da8cff" opacity=".12"/>
+    <circle cx="244" cy="108" r="100" fill="#f39aba" opacity=".15"/>
+    ${cards}
+    <circle cx="245" cy="118" r="6" fill="#9888b7"/>
+  </svg>`;
+})();
+
 const NAV = [
-  { id: 0, name: '常规', icon: '⚙', color: '#728094' },
-  { id: 1, name: '方案', icon: '拼', color: '#f68a2d' },
-  { id: 2, name: '候选窗', icon: '▤', color: '#1385f7' },
-  { id: 3, name: '主题', icon: '◐', color: '#a356de' },
-  { id: 4, name: '引导', icon: '✦', color: '#22ad76' },
+  { id: 0, cls: 'input', name: '常规',
+    svg: '<svg viewBox="0 0 16 16"><path d="M2 4h12v8H2V4zm1.5 1.5v1.5h1.5V5.5H3.5zm2.5 0v1.5h1.5V5.5H6zm2.5 0v1.5H10V5.5H8.5zm2.5 0v1.5h1.5V5.5H11zM3.5 8v1.5h1.5V8H3.5zm2.5 0v1.5h4V8H6zm5 0v1.5h1.5V8H11z"/></svg>' },
+  { id: 1, cls: 'schemes', name: '方案',
+    svg: '<svg viewBox="0 0 16 16"><path d="M2 3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H2zm1 2h2v2H3V5zm3 0h2v2H6V5zm3 0h2v2H9V5zm3 0h1v2h-1V5zM3 8h2v2H3V8zm3 0h4v2H6V8zm5 0h2v2h-2V8z"/></svg>' },
+  { id: 2, cls: 'popup', name: '候选窗',
+    svg: '<svg viewBox="0 0 16 16"><path d="M2 3h2v2H2V3zm4 0h8v2H6V3zM2 7h2v2H2V7zm4 0h8v2H6V7zm-4 4h2v2H2v-2zm4 0h8v2H6v-2z"/></svg>' },
+  { id: 3, cls: 'colors', name: '主题',
+    svg: '<svg viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13c1.1 0 1.8-.6 1.8-1.4 0-.4-.2-.7-.4-1-.2-.3-.4-.6-.4-1 0-.7.6-1.2 1.3-1.2h1.4A2.8 2.8 0 0 0 14.5 7C14.5 3.9 11.6 1.5 8 1.5zM4.5 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm2-3a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm3 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm2.3 2.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>' },
+  { id: 4, cls: 'resources', name: '引导',
+    svg: '<svg viewBox="0 0 16 16"><path d="M8 1.5l1.9 4.6 4.6 1.9-4.6 1.9L8 14.5l-1.9-4.6L1.5 8l4.6-1.9L8 1.5z"/></svg>' },
 ];
-const BADGE_CLS = ['b-blue', 'b-green', 'b-purple', 'b-coral', 'b-amber'];
+
+const RESOURCE_BADGES = {
+  double_pinyin_flypy: ['鹤', 'azure'],
+  hakka: ['客', 'mint'],
+  ipa_yunlong: ['音', 'purple'],
+  radical_pinyin: ['拆', 'coral'],
+  rime_ice: ['拼', 'azure'],
+  stroke: ['画', 'amber'],
+  wubi86: ['五', 'mint'],
+  'hakka.klm': ['客', 'mint'],
+  'zh-hans.klm': ['汉', 'coral'],
+  'hakka_nlm.bin': ['客', 'purple'],
+  'zh-hans_tlm.bin': ['汉', 'azure'],
+  'hkhw.bin': ['写', 'amber'],
+};
+
+function badgeFor(id, fallbackName) {
+  if (RESOURCE_BADGES[id]) return RESOURCE_BADGES[id];
+  const ch = (fallbackName || id || '方').slice(0, 1).toUpperCase();
+  return [ch, 'azure'];
+}
 
 let S = null;
 let curPage = 0;
 let detailSchemaId = null;
+let openPopover = null; // 'schemas' | 'models' | null
 let busyStatus = '';
 let busyProgress = 0;
 let toastTimer = null;
@@ -297,13 +565,10 @@ function toggleSchema(sid) {
   const arr = S.config.enabled_schemas.slice();
   const idx = arr.indexOf(sid);
   if (idx >= 0) {
-    if (arr.length <= 1) { showToast('至少保留一个启用的输入方案'); return; }
+    if (arr.length <= 1 || S.config.active_schema === sid) return;
     arr.splice(idx, 1);
-    if (S.config.active_schema === sid) S.config.active_schema = arr[0];
-    showToast('已停用 ' + s.name);
   } else {
     arr.push(sid);
-    showToast('已启用 ' + s.name);
   }
   S.config.enabled_schemas = arr;
   S.schemas.forEach(x => {
@@ -323,15 +588,33 @@ function useSchema(sid) {
     x.enabled = S.config.enabled_schemas.includes(x.id);
     x.active = x.id === sid;
   });
-  showToast('已切换至 ' + s.name);
   render();
   post('saveConfig', { config: S.config });
+}
+
+function closeDetail() {
+  if (!detailSchemaId) return;
+  detailSchemaId = null;
+  render();
+}
+
+function copyResourceIds(kind) {
+  const ids = kind === 'schemas'
+    ? S.schemas.map(s => s.id)
+    : (S.models_list || []).map(m => m.id);
+  const text = ids.join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {});
+  }
+  openPopover = null;
+  render();
+  showToast('已复制资源标识');
 }
 
 function renderNav() {
   document.getElementById('nav').innerHTML = NAV.map(n => `
     <div class="nav-item ${curPage === n.id ? 'active' : ''}" data-page="${n.id}">
-      <div class="nav-icon" style="background:${n.color}">${n.icon}</div>
+      <div class="tile ${n.cls}">${n.svg}</div>
       <span>${n.name}</span>
     </div>
   `).join('');
@@ -339,102 +622,172 @@ function renderNav() {
     el.onclick = () => {
       curPage = Number(el.dataset.page);
       detailSchemaId = null;
+      openPopover = null;
       render();
     };
   });
+  const backBtn = document.getElementById('backBtn');
+  const titleEl = document.getElementById('pageTitle');
+  if (curPage === 1 && detailSchemaId) {
+    backBtn.style.display = 'flex';
+    titleEl.textContent = '方案详情';
+  } else {
+    backBtn.style.display = 'none';
+    titleEl.textContent = NAV[curPage]?.name || '常规';
+  }
+}
+
+function renderResourcePopover(kind) {
+  const isSchemas = kind === 'schemas';
+  const title = isSchemas ? '已安装的输入方案' : '已安装的模型';
+  const entries = isSchemas
+    ? S.schemas.map(s => ({ id: s.id, name: s.name, detail: s.version || '' }))
+    : (S.models_list || []).map(m => ({ id: m.id, name: m.title, detail: m.size }));
+  const posStyle = isSchemas ? 'left: 10px;' : 'left: 50%; transform: translateX(-50%);';
+  return `
+    <div class="popover-backdrop" onclick="openPopover=null;render()"></div>
+    <div class="resource-popover" style="${posStyle}" onclick="event.stopPropagation()">
+      <div class="resource-header">
+        <span>${title}</span>
+        ${entries.length ? `<button class="btn icon-btn" title="复制全部标识" onclick="copyResourceIds('${kind}')">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M4 2a2 2 0 0 0-2 2v7h1.5V4a.5.5 0 0 1 .5-.5h6V2H4zm3 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h5a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H7zm0 1.5h5a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-.5.5H7a.5.5 0 0 1-.5-.5V7a.5.5 0 0 1 .5-.5z"/></svg>
+        </button>` : ''}
+      </div>
+      <div class="resource-sep"></div>
+      ${!entries.length ? `
+        <button class="btn flat" style="width:100%" onclick="openPopover=null;curPage=4;render()">暂无资源，前往引导安装</button>
+      ` : `
+        <div class="resource-scroll">
+          ${entries.map(e => {
+            const [ch, col] = badgeFor(e.id, e.name);
+            return `<div class="resource-item" title="${esc(e.id)}">
+              <div class="symbol-tile ${col}">${esc(ch)}</div>
+              <div class="rname">${esc(e.name)}</div>
+              <div class="meta">${esc(e.detail)}</div>
+            </div>`;
+          }).join('')}
+        </div>
+      `}
+    </div>
+  `;
 }
 
 function renderGeneral() {
   const c = S.config;
   const sample = c.traditional ? '山間雲起時' : '山间云起时';
   return `
-    <div class="page-title">常规</div>
-    <div class="hero hero-blue">
-      <h1>${sample}</h1>
-      <div style="margin-top:8px">
-        <div class="seg">
+    <div class="scenery">
+      <div class="scenery-art">${SVG_LANDSCAPE}</div>
+      <div class="scenery-body">
+        <div class="caption-heading">输出字形</div>
+        <div class="verse">${sample}</div>
+        <div class="script-picker">
           <button class="${!c.traditional ? 'active' : ''}" onclick="saveConfig({traditional:false})">简体</button>
           <button class="${c.traditional ? 'active' : ''}" onclick="saveConfig({traditional:true})">繁體</button>
         </div>
       </div>
     </div>
-    <div class="section-hd"><span>输入辅助</span></div>
+
+    <div class="group-hd"><div class="group-title">输入辅助</div></div>
     <div class="card">
-      <div class="row clickable" onclick="saveConfig({emoji:!S.config.emoji})">
-        <div class="badge b-amber">☺</div>
-        <div class="row-body"><div class="row-title">Emoji 联想</div><div class="row-desc">在候选中显示匹配的表情符号</div></div>
-        <div class="row-extra">😊 🎉</div>
+      <div class="row clickable" title="在候选中显示匹配的表情符号" onclick="saveConfig({emoji:!S.config.emoji})">
+        <div class="symbol-tile amber">☺</div>
+        <div class="row-body"><div class="row-title">Emoji 联想</div></div>
+        <div class="example emoji">😊  🎉</div>
         <div class="switch ${c.emoji ? 'on' : ''}"></div>
       </div>
-      <div class="row clickable" onclick="saveConfig({kaomoji:!S.config.kaomoji})">
-        <div class="badge b-coral">ツ</div>
-        <div class="row-body"><div class="row-title">颜文字联想</div><div class="row-desc">在候选中显示颜文字</div></div>
-        <div class="row-extra">(´・ω・\`)</div>
+      <div class="row clickable" title="在候选中显示颜文字" onclick="saveConfig({kaomoji:!S.config.kaomoji})">
+        <div class="symbol-tile coral">ツ</div>
+        <div class="row-body"><div class="row-title">颜文字联想</div></div>
+        <div class="example">( ˶ᵔ ᵕ ᵔ˶ )</div>
         <div class="switch ${c.kaomoji ? 'on' : ''}"></div>
       </div>
-      <div class="row clickable" onclick="saveConfig({custom_phrase:!S.config.custom_phrase})">
-        <div class="badge b-blue">短</div>
-        <div class="row-body"><div class="row-title">自定义短语</div><div class="row-desc">按自定义编码输入固定短语</div></div>
-        <div class="row-extra">custom_phrase.tsv</div>
+      <div class="row clickable" title="按自定义编码输入固定短语" onclick="saveConfig({custom_phrase:!S.config.custom_phrase})">
+        <div class="symbol-tile azure">短</div>
+        <div class="row-body"><div class="row-title">自定义短语</div></div>
+        <div class="example">custom_phrase.tsv</div>
         <div class="switch ${c.custom_phrase ? 'on' : ''}"></div>
       </div>
     </div>
-    <div class="section-hd"><span>本地资源</span></div>
-    <div class="card">
-      <div class="tiles">
-        <div class="tile" onclick="curPage=1;render()">
-          <div class="val">${S.schemas.length}</div>
-          <div class="lbl">输入方案</div>
-        </div>
-        <div class="tile" onclick="curPage=4;render()">
-          <div class="val">${S.model_count}</div>
-          <div class="lbl">预测模型</div>
-        </div>
-        <div class="tile" onclick="post('openDir')">
-          <div class="val" style="font-size:14px;padding:4px 0">配置目录</div>
-          <div class="lbl">%APPDATA%\\hkrime</div>
-        </div>
-      </div>
+
+    <div class="group-hd"><div class="group-title">本地资源</div></div>
+    <div class="inventory">
+      <button class="inv-btn" onclick="openPopover = openPopover === 'schemas' ? null : 'schemas'; render()">
+        <span class="count">${S.schemas.length}</span>
+        <span>输入方案</span>
+        <span style="opacity:.6;font-size:11px">▾</span>
+      </button>
+      <div class="inv-sep"></div>
+      <button class="inv-btn" onclick="openPopover = openPopover === 'models' ? null : 'models'; render()">
+        <span class="count">${S.model_count}</span>
+        <span>模型</span>
+        <span style="opacity:.6;font-size:11px">▾</span>
+      </button>
+      <div class="inv-sep"></div>
+      <button class="inv-btn" title="${esc(S.user_dir)}" onclick="post('openDir')">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" style="opacity:.82"><path d="M1.5 3A1.5 1.5 0 0 1 3 1.5h3.2c.4 0 .8.2 1.1.5l1 1H13A1.5 1.5 0 0 1 14.5 4.5v8A1.5 1.5 0 0 1 13 14H3a1.5 1.5 0 0 1-1.5-1.5V3z"/></svg>
+        <span>配置目录</span>
+      </button>
+      ${openPopover ? renderResourcePopover(openPopover) : ''}
     </div>
   `;
+}
+
+function schemaSubtitle(s) {
+  const kind = s.kind_label || s.id;
+  if (s.support_level === 0) {
+    return `${kind} · ${s.support_note || '仅支持触屏 · 桌面端不可用'}`;
+  }
+  if (s.support_level === 1) {
+    return `${kind} · ${s.support_note || '物理键映射勉强可用'}`;
+  }
+  return s.version ? `${kind} · v${s.version}` : kind;
 }
 
 function renderSchemas() {
   const active = S.schemas.find(s => s.active);
   const enabledCnt = S.schemas.filter(s => s.enabled && s.support_level > 0).length;
   return `
-    <div class="page-title">方案</div>
-    <div class="hero hero-blue">
-      <div class="sub">正在使用</div>
-      <h1>${esc(active ? active.name : '未选择')}</h1>
-      <div class="sub">已启用 ${enabledCnt} 个方案</div>
+    <div class="scenery">
+      <div class="scenery-art">${SVG_KEYCAPS}</div>
+      <div class="scenery-body">
+        <div class="caption-heading">${active ? '正在使用' : '上次使用'}</div>
+        <div class="title-1">${esc(active ? active.name : '未选择方案')}</div>
+        <div class="dim-label">已启用 ${enabledCnt} 个方案</div>
+      </div>
     </div>
-    <div class="section-hd">
-      <span>输入方案</span>
-      <button class="btn" onclick="post('deploy',{full:false})">↻ 刷新</button>
+
+    <div class="group-hd">
+      <div class="group-title">输入方案</div>
+      <button class="btn icon-btn" title="刷新方案和引擎状态" onclick="post('deploy',{full:false})">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/></svg>
+      </button>
     </div>
     <div class="card">
-      ${S.schemas.map((s, i) => {
+      ${!S.schemas.length ? `
+        <div class="row" style="justify-content:center">
+          <button class="btn" onclick="curPage=4;render()">前往引导安装方案</button>
+        </div>
+      ` : S.schemas.map(s => {
         const unsup = s.support_level === 0;
-        let sub = s.kind_label || s.id;
-        if (unsup) sub += ' · 桌面端不支持';
-        else if (s.support_level === 1) sub += ' · 兼容性受限';
-        const glyph = (s.name || '方').slice(0, 1);
+        const [ch, col] = badgeFor(s.id, s.name);
+        const toggleDisabled = unsup || s.active || (s.enabled && enabledCnt <= 1);
         return `
-        <div class="row clickable" onclick="detailSchemaId='${esc(s.id)}';render()">
-          <div class="badge ${BADGE_CLS[i % 5]}">${esc(glyph)}</div>
+        <div class="row clickable ${unsup ? 'dimmed' : ''}" onclick="detailSchemaId='${esc(s.id)}';render()">
+          <div class="symbol-tile ${col}" style="${unsup ? 'opacity:.38' : ''}">${esc(ch)}</div>
           <div class="row-body">
-            <div class="row-title" style="${unsup ? 'color:var(--muted)' : ''}">${esc(s.name)}</div>
-            <div class="row-desc">${esc(sub)}</div>
+            <div class="row-title">${esc(s.name)}</div>
+            <div class="row-desc">${esc(schemaSubtitle(s))}</div>
           </div>
           ${s.enabled && !unsup ? (
             s.active
-              ? `<span style="font-size:12px;color:var(--muted);padding:0 8px">使用中</span>`
-              : `<button class="btn" onclick="event.stopPropagation();useSchema('${esc(s.id)}')">使用</button>`
+              ? `<button class="btn flat use-btn" disabled>使用中</button>`
+              : `<button class="btn flat use-btn" onclick="event.stopPropagation();useSchema('${esc(s.id)}')">使用</button>`
           ) : ''}
-          <div class="switch ${s.enabled && !unsup ? 'on' : ''} ${unsup ? 'disabled' : ''}"
+          <div class="switch ${s.enabled && !unsup ? 'on' : ''} ${toggleDisabled ? 'disabled' : ''}"
+               title="${esc(unsup ? (s.support_note || '桌面端不可用') : '启用' + s.name)}"
                onclick="event.stopPropagation();toggleSchema('${esc(s.id)}')"></div>
-          <span class="chev">›</span>
+          <span class="chev" style="opacity:${unsup ? '.35' : '.55'}">›</span>
         </div>`;
       }).join('')}
     </div>
@@ -445,38 +798,69 @@ function renderSchemaDetail() {
   const s = S.schemas.find(x => x.id === detailSchemaId);
   if (!s) { detailSchemaId = null; return renderSchemas(); }
   const unsup = s.support_level === 0;
+  const enabledCnt = S.schemas.filter(x => x.enabled && x.support_level > 0).length;
+  const toggleDisabled = unsup || s.active || (s.enabled && enabledCnt <= 1);
+  const [ch, col] = badgeFor(s.id, s.name);
   const ov = (S.config.schemas && S.config.schemas[s.id]) || {};
   const grammarOn = ov.grammar !== undefined ? ov.grammar : S.config.grammar;
   const autoSel = ov.auto_select !== undefined ? ov.auto_select : s.table_auto_select;
   const compOn = ov.completion !== undefined ? ov.completion : s.table_completion;
   const maxLen = ov.max_code_length !== undefined ? ov.max_code_length : s.table_max_code_length;
-  const nextLen = () => {
-    const lens = [0, 2, 3, 4, 5, 6];
-    const idx = lens.indexOf(maxLen);
-    return lens[(idx + 1) % lens.length];
-  };
+  const lengths = Array.from(new Set([0, 2, 3, 4, 5, 6, maxLen])).sort((a, b) => a - b);
+  const scriptLabel = s.script === 'hans' ? '简体' : (s.script === 'hant' ? '繁体' : '');
+  const dictText = s.dictionary ? (scriptLabel ? `${s.dictionary} · ${scriptLabel}` : s.dictionary) : '';
+
+  let guideRows = '';
+  if (s.kind === 'table' && (s.table_guide_tokens || []).length) {
+    guideRows = `<div class="row"><div class="row-body">
+      <div class="row-title">按编码输入，空格确认首选</div>
+      <div class="row-desc wrap">${esc(s.table_guide_tokens.join('   '))}</div>
+    </div></div>`;
+  } else if (s.kind === 'double_pinyin' && (s.double_pinyin_initials || []).length) {
+    guideRows = `<div class="row"><div class="row-body">
+      <div class="row-title">先输入声母键，再输入韵母键</div>
+      <div class="row-desc wrap">${esc(s.double_pinyin_initials.join('   '))}</div>
+    </div></div>`;
+  } else if (s.kind === 'phonetic') {
+    const items = [
+      ['组合声母', s.phonology_multigraph_initials || []],
+      ['韵尾', s.phonology_codas || []],
+      ['后缀', s.phonology_suffix_only || []],
+    ].filter(([, arr]) => arr.length);
+    guideRows = items.map(([t, arr]) => `<div class="row"><div class="row-body">
+      <div class="row-title">${t}</div>
+      <div class="row-desc wrap">${esc(arr.join(' / '))}</div>
+    </div></div>`).join('');
+  }
+
   return `
-    <div class="detail-hd">
-      <button class="back-btn" onclick="detailSchemaId=null;render()">←</button>
-      <div>
-        <div style="font-size:18px;font-weight:600">${esc(s.name)}</div>
-        <div style="font-size:12px;color:var(--text2)">${esc(s.kind_label || s.id)}${s.version ? ' · v' + esc(s.version) : ''}</div>
-      </div>
-      <div style="margin-left:auto">
-        ${s.support_level > 0 ? `<button class="btn ${s.active ? '' : 'primary'}" ${s.active ? 'disabled' : ''} onclick="useSchema('${esc(s.id)}')">${s.active ? '使用中' : '使用'}</button>` : ''}
-      </div>
-    </div>
     <div class="card">
-      <div class="row clickable" onclick="${unsup ? '' : `toggleSchema('${esc(s.id)}')`}">
+      <div class="row">
+        <div class="symbol-tile ${col}" style="${unsup ? 'opacity:.4' : ''}">${esc(ch)}</div>
+        <div class="row-body">
+          <div class="row-title">${esc(s.name)}</div>
+          <div class="row-desc">${esc(schemaSubtitle(s))}</div>
+        </div>
+        ${s.enabled && !unsup ? `<button class="btn primary" ${s.active ? 'disabled' : ''} onclick="useSchema('${esc(s.id)}')">${s.active ? '使用中' : '使用'}</button>` : ''}
+      </div>
+      <div class="row ${toggleDisabled ? '' : 'clickable'}" onclick="${toggleDisabled ? '' : `toggleSchema('${esc(s.id)}')`}">
         <div class="row-body">
           <div class="row-title">启用方案</div>
-          ${s.support_level !== 2 ? `<div class="row-desc">${unsup ? '桌面端已禁用：需在 [schema].layouts 声明 qwerty 或 physic' : '兼容性受限：仅在物理键映射下有限使用'}</div>` : ''}
+          ${unsup ? `<div class="row-desc">桌面端已强制禁用：请在 [schema].layouts 中声明 "qwerty" 或 "physic"</div>` : ''}
         </div>
-        <div class="switch ${s.enabled && !unsup ? 'on' : ''} ${unsup ? 'disabled' : ''}"></div>
+        <div class="switch ${s.enabled && !unsup ? 'on' : ''} ${toggleDisabled ? 'disabled' : ''}"></div>
       </div>
+      ${s.support_level !== 2 ? `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-title">桌面端兼容性评估</div>
+          <div class="row-desc wrap">${esc(s.support_level === 1 ? (s.support_note || '非 26 键物理键映射') : `${s.support_note || '仅支持触屏'}（需在 layouts 中加入 qwerty 或 physic）`)}</div>
+        </div>
+      </div>` : ''}
     </div>
+
     ${s.has_table && !unsup ? `
-    <div class="section-hd"><span>码表输入</span></div>
+    <div class="group-hd"><div class="group-title">码表输入</div></div>
     <div class="card">
       <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','auto_select',${!autoSel})">
         <div class="row-body"><div class="row-title">满码自动上屏（顶功）</div><div class="row-desc">满码时自动提交唯一匹配的候选</div></div>
@@ -488,24 +872,45 @@ function renderSchemaDetail() {
       </div>
       <div class="row">
         <div class="row-body"><div class="row-title">最大码长</div><div class="row-desc">满码后再输入下一码，会确认上一段首选</div></div>
-        <button class="btn" onclick="saveSchemaOverride('${esc(s.id)}','max_code_length',${nextLen()})">${maxLen > 0 ? maxLen + ' 码' : '不限'}</button>
+        <select class="btn" onchange="saveSchemaOverride('${esc(s.id)}','max_code_length',Number(this.value))">
+          ${lengths.map(n => `<option value="${n}" ${n === maxLen ? 'selected' : ''}>${n ? n + ' 码' : '不限'}</option>`).join('')}
+        </select>
       </div>
     </div>` : ''}
+
     ${(s.kind === 'phonetic' || s.kind === 'double_pinyin') && !unsup ? `
-    <div class="section-hd"><span>整句预测</span></div>
+    <div class="group-hd"><div class="group-title">整句预测</div></div>
     <div class="card">
       <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','grammar',${!grammarOn})">
         <div class="row-body"><div class="row-title">整句语法模型</div><div class="row-desc">使用跨词语法优化整句候选</div></div>
         <div class="switch ${grammarOn ? 'on' : ''}"></div>
       </div>
     </div>` : ''}
-    <div class="section-hd"><span>方案信息</span></div>
+
+    <div class="group-hd"><div class="group-title">方案信息</div></div>
     <div class="card">
-      <div class="kv"><span class="k">方案标识</span><span class="v">${esc(s.id)}</span></div>
-      ${s.author ? `<div class="kv"><span class="k">作者</span><span class="v">${esc(s.author)}</span></div>` : ''}
-      ${s.dictionary ? `<div class="kv"><span class="k">词库</span><span class="v">${esc(s.dictionary)}</span></div>` : ''}
-      ${s.layouts ? `<div class="kv"><span class="k">方案键盘</span><span class="v">${esc(s.layouts)}</span></div>` : ''}
-      ${s.description ? `<div class="kv"><span class="k">简介</span><span class="v">${esc(s.description)}</span></div>` : ''}
+      <div class="row"><div class="row-body"><div class="row-title">方案标识</div></div><div class="kv-val" title="${esc(s.id)}">${esc(s.id)}</div></div>
+      ${s.author ? `<div class="row"><div class="row-body"><div class="row-title">作者</div></div><div class="kv-val" title="${esc(s.author)}">${esc(s.author)}</div></div>` : ''}
+      ${dictText ? `<div class="row"><div class="row-body"><div class="row-title">词库</div></div><div class="kv-val" title="${esc(dictText)}">${esc(dictText)}</div></div>` : ''}
+      ${s.layouts ? `<div class="row"><div class="row-body"><div class="row-title">方案键盘</div></div><div class="kv-val" title="${esc(s.layouts)}">${esc(s.layouts)}</div></div>` : ''}
+      ${s.description ? `<div class="row"><div class="row-body"><div class="row-title">简介</div><div class="row-desc wrap">${esc(s.description)}</div></div></div>` : ''}
+    </div>
+
+    ${guideRows ? `<div class="group-hd"><div class="group-title">使用说明</div></div><div class="card">${guideRows}</div>` : ''}
+  `;
+}
+
+function renderSampleMenu(wordsStr, palette, { horizontal = true, numbered = true, code = '', comment = '' } = {}) {
+  const chars = Array.from(wordsStr);
+  return `
+    <div class="sample-menu ${horizontal ? '' : 'vert'}" style="background:${palette.bg};color:${palette.text}">
+      ${code ? `<div class="sm-code">${esc(code)}</div>` : ''}
+      ${chars.map((w, i) => {
+        const text = numbered ? `${(i + 1) % 10}  ${w}` : w;
+        const style = i === 0 ? `background:${palette.accent};color:#fff;` : '';
+        const cmtHtml = comment ? `<span style="opacity:.65;font-size:11px;margin-left:5px">${esc(comment)}</span>` : '';
+        return `<div class="sm-item" style="${style}">${esc(text)}${cmtHtml}</div>`;
+      }).join('')}
     </div>
   `;
 }
@@ -513,56 +918,54 @@ function renderSchemaDetail() {
 function renderCandidate() {
   const c = S.config;
   const p = S.palette;
-  const words = ['你好', '拟好', '霓号', '你', '尼', '拟', '泥', '逆', '妮'].slice(0, c.page_size);
-  const cmts = ['ni hao', 'ni hao', 'ni hao', 'ni', 'ni', 'ni', 'ni', 'ni', 'ni'];
-  const showCmt = (i) => c.comment_mode === 'show' || (c.comment_mode === 'auto' && i < 2);
-  const prefix = c.traditional ? '山間的' : '山间的';
-  const inlineTxt = !c.inline_preedit ? '' : (c.preedit_style === 'preview' ? (c.traditional ? '雲' : '云') : 'yun');
+  const trad = !!c.traditional;
+  const words = (trad ? '雲運韻允暈芸勻孕蘊隕' : '云运韵允晕芸匀孕蕴陨').slice(0, c.page_size);
+  const comp = c.preedit_style !== 'preview';
+  const inlineWord = comp ? 'yun' : words[0];
+  const showMenuCode = !c.inline_preedit || !comp;
+  const showCmt = c.comment_mode === 'show' || (c.comment_mode === 'auto' && (!c.horizontal || c.page_size <= 5));
   return `
-    <div class="page-title">候选窗</div>
-    <div class="hero hero-blue">
-      <div class="sub">输入预览</div>
-      <div class="preview-box">
-        <div class="preview-input">
-          <span>${prefix}</span>
-          ${inlineTxt ? `<span class="preview-inline">${inlineTxt}</span>` : ''}
-          <span class="preview-caret"></span>
-        </div>
-        <div class="mini-cand" style="background:${p.bg};border-color:${p.border};color:${p.text}">
-          <div class="mini-pre" style="color:${p.preedit}">${c.preedit_style === 'preview' ? '你好' : 'ni hao'}</div>
-          <div class="mini-items ${c.horizontal ? '' : 'vert'}">
-            ${words.slice(0, c.horizontal ? Math.min(c.page_size, 5) : Math.min(c.page_size, 4)).map((w, i) => `
-              <div class="mini-item" style="${i === 0 ? `background:${p.selected_bg};color:${p.selected_text}` : ''}">
-                <span style="opacity:.75;font-size:11px">${i + 1}</span>
-                <span>${w}</span>
-                ${showCmt(i) ? `<span style="opacity:.7;font-size:10.5px">${cmts[i]}</span>` : ''}
-              </div>`).join('')}
+    <div class="scenery sky">
+      <div class="scenery-art">${SVG_SKY}</div>
+      <div class="scenery-body full-pad">
+        <div class="live-demo ${c.horizontal ? 'horiz' : 'vert'}">
+          <div class="live-text">
+            <div class="caption-heading">输入预览</div>
+            <div class="live-line verse">
+              <span>${trad ? '山間的' : '山间的'}</span>
+              ${c.inline_preedit ? `<span class="inline-text">${esc(inlineWord)}</span>` : ''}
+              <span class="caret"></span>
+            </div>
+          </div>
+          <div class="sample-menu-wrap">
+            ${renderSampleMenu(words, p, { horizontal: c.horizontal, numbered: true, code: showMenuCode ? 'yun' : '', comment: showCmt ? 'yun' : '' })}
           </div>
         </div>
       </div>
     </div>
-    <div class="section-hd"><span>候选排列</span></div>
+
+    <div class="group-hd"><div class="group-title">候选排列</div></div>
     <div class="card">
       <div class="row">
-        <div class="badge b-blue">☷</div>
-        <div class="row-body"><div class="row-title">排列方向</div><div class="row-desc">候选词横排或竖排展示</div></div>
-        <div class="seg">
+        <div class="symbol-tile azure">☷</div>
+        <div class="row-body"><div class="row-title">排列方向</div></div>
+        <div class="script-picker">
           <button class="${c.horizontal ? 'active' : ''}" onclick="saveConfig({horizontal:true})">横排</button>
           <button class="${!c.horizontal ? 'active' : ''}" onclick="saveConfig({horizontal:false})">竖排</button>
         </div>
       </div>
       <div class="row">
-        <div class="badge b-amber">注</div>
-        <div class="row-body"><div class="row-title">候选拼音提示</div><div class="row-desc">自动超宽隐藏、关闭或始终显示</div></div>
-        <div class="seg">
+        <div class="symbol-tile amber">注</div>
+        <div class="row-body"><div class="row-title">候选拼音提示</div></div>
+        <div class="script-picker">
           <button class="${c.comment_mode === 'auto' ? 'active' : ''}" onclick="saveConfig({comment_mode:'auto'})">自动</button>
           <button class="${c.comment_mode === 'off' ? 'active' : ''}" onclick="saveConfig({comment_mode:'off'})">关闭</button>
           <button class="${c.comment_mode === 'show' ? 'active' : ''}" onclick="saveConfig({comment_mode:'show'})">始终</button>
         </div>
       </div>
       <div class="row">
-        <div class="badge b-green">＃</div>
-        <div class="row-body"><div class="row-title">每页候选词</div><div class="row-desc">每页显示 3 至 9 个候选词</div></div>
+        <div class="symbol-tile mint">＃</div>
+        <div class="row-body"><div class="row-title">每页候选词</div></div>
         <div class="stepper">
           <button onclick="saveConfig({page_size:Math.max(3,S.config.page_size-1)})">−</button>
           <span>${c.page_size}</span>
@@ -570,21 +973,23 @@ function renderCandidate() {
         </div>
       </div>
     </div>
-    <div class="section-hd"><span>行内预编辑</span></div>
+
+    <div class="group-hd"><div class="group-title">行内预编辑</div></div>
     <div class="card">
       <div class="row clickable" onclick="saveConfig({inline_preedit:!S.config.inline_preedit})">
-        <div class="badge b-purple">文</div>
-        <div class="row-body"><div class="row-title">在输入框中预览</div><div class="row-desc">输入编码直接显示在输入框中</div></div>
+        <div class="symbol-tile purple">文</div>
+        <div class="row-body"><div class="row-title">在输入框中预览</div></div>
         <div class="switch ${c.inline_preedit ? 'on' : ''}"></div>
       </div>
+      ${c.inline_preedit ? `
       <div class="row">
-        <div class="badge b-coral">字</div>
-        <div class="row-body"><div class="row-title">预览内容</div><div class="row-desc">输入编码还是首选词</div></div>
-        <div class="seg ${!c.inline_preedit ? 'disabled' : ''}">
+        <div class="symbol-tile coral">字</div>
+        <div class="row-body"><div class="row-title">预览内容</div></div>
+        <div class="script-picker">
           <button class="${c.preedit_style !== 'preview' ? 'active' : ''}" onclick="saveConfig({preedit_style:'composition'})">输入编码</button>
           <button class="${c.preedit_style === 'preview' ? 'active' : ''}" onclick="saveConfig({preedit_style:'preview'})">首选词</button>
         </div>
-      </div>
+      </div>` : ''}
     </div>
   `;
 }
@@ -592,47 +997,50 @@ function renderCandidate() {
 function renderThemes() {
   const c = S.config;
   const cur = S.themes.find(t => t.id === c.color_scheme) || S.themes[0];
+  const modeHints = { dark: '此配色固定使用深色', system: '由系统主题决定，预览仅供参考' };
+  const modeHint = modeHints[c.color_scheme] || '';
+  const modeDisabled = c.color_scheme === 'dark' || c.color_scheme === 'system';
   return `
-    <div class="page-title">主题</div>
-    <div class="hero hero-purple">
-      <h1>${esc(cur ? cur.name : '默认')}</h1>
-      <div style="margin-top:6px">
-        <div class="swatch" style="display:inline-flex;background:${S.palette.bg};border-color:${S.palette.border};color:${S.palette.text}">
-          <span class="swatch-pill" style="background:${S.palette.accent}">1 云</span>
-          <span>2 运</span>
-          <span>3 韵</span>
-        </div>
+    <div class="scenery palette">
+      <div class="scenery-art">${SVG_PALETTE}</div>
+      <div class="scenery-body">
+        <div class="title-2">${esc(cur ? cur.name : '苹果浅色')}</div>
+        ${renderSampleMenu('云运韵', S.palette, { horizontal: true, numbered: true })}
       </div>
     </div>
+
     <div class="card">
-      <div class="row">
-        <div class="badge b-purple">◐</div>
-        <div class="row-body"><div class="row-title">外观</div></div>
-        <div class="seg">
+      <div class="row ${modeDisabled ? 'disabled-row' : ''}">
+        <div class="symbol-tile purple">◐</div>
+        <div class="row-body">
+          <div class="row-title">外观</div>
+          ${modeHint ? `<div class="row-desc">${modeHint}</div>` : ''}
+        </div>
+        <div class="script-picker">
           <button class="${c.color_mode === 'auto' ? 'active' : ''}" onclick="saveConfig({color_mode:'auto'})">自动</button>
           <button class="${c.color_mode === 'light' ? 'active' : ''}" onclick="saveConfig({color_mode:'light'})">浅色</button>
           <button class="${c.color_mode === 'dark' ? 'active' : ''}" onclick="saveConfig({color_mode:'dark'})">深色</button>
         </div>
       </div>
     </div>
-    <div class="section-hd">
-      <span>候选窗配色</span>
-      <div style="display:flex;gap:8px">
-        <button class="btn" onclick="post('refreshThemes')">刷新</button>
-        <button class="btn" onclick="post('openThemesDir')">主题目录</button>
+
+    <div class="group-hd">
+      <div>
+        <div class="group-title">候选窗配色</div>
+        <div class="group-desc">支持 themes/*.json 自定义主题实时热载入</div>
+      </div>
+      <div class="group-actions">
+        <button class="btn group-action" onclick="post('refreshThemes')">刷新</button>
+        <button class="btn group-action" onclick="post('openThemesDir')">主题目录</button>
       </div>
     </div>
     <div class="theme-grid">
       ${S.themes.map(t => `
         <div class="theme-card ${c.color_scheme === t.id ? 'active' : ''}" onclick="saveConfig({color_scheme:'${esc(t.id)}'})">
-          <div class="swatch" style="background:${t.bg};border-color:${t.border};color:${t.text}">
-            <span class="swatch-pill" style="background:${t.accent}">云</span>
-            <span>运</span>
-            <span>韵</span>
-          </div>
-          <div class="theme-name">
+          ${renderSampleMenu('云运韵', t, { horizontal: true, numbered: false })}
+          <div class="theme-card-foot">
             <span>${esc(t.name)}</span>
-            ${c.color_scheme === t.id ? '<span style="color:var(--accent)">✓</span>' : ''}
+            <span class="theme-card-check">✓</span>
           </div>
         </div>`).join('')}
     </div>
@@ -641,60 +1049,68 @@ function renderThemes() {
 
 function renderOnboarding() {
   const ob = S.onboarding;
-  const done = (ob.schemas_ok ? 1 : 0) + (ob.tsf_ok ? 1 : 0) +
-               (ob.models[0].installed ? 1 : 0) + (ob.models[1].installed ? 1 : 0);
-  const pct = busyStatus ? Math.max(8, Math.round(busyProgress * 100)) : Math.round(done * 25);
+  const readyModels = ob.models.filter(m => m.installed).length;
+  const done = (ob.schemas_ok ? 1 : 0) + (ob.tsf_ok ? 1 : 0) + readyModels;
+  const total = 2 + ob.models.length;
+  const allReady = !busyStatus && done === total;
+  const pct = busyStatus ? Math.max(8, Math.round(busyProgress * 100)) : Math.round((done / total) * 100);
+  const allModelsBtnLabel = readyModels === ob.models.length
+    ? '全部重新下载' : (readyModels > 0 ? '补齐模型' : '全部下载');
+
   return `
-    <div class="page-title">引导</div>
-    <div class="hero hero-teal">
-      <h1>${busyStatus ? '正在配置' : (done === 4 ? '一切就绪' : '设置 hkrime')}</h1>
-      <div class="sub">${esc(busyStatus || (done === 4 ? '已完成 4 / 4 项 · 按 Win+Space 切换至 HKRIME 开始输入' : `已完成 ${done} / 4 项 · 按下方步骤补齐方案、输入法服务与预测模型`))}</div>
-      <div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div>
+    <div class="scenery welcome">
+      <div class="scenery-art">${SVG_KEYCAPS}</div>
+      <div class="scenery-body">
+        <div class="title-1">${busyStatus ? '正在安装' : (done === total ? '一切就绪' : '设置 hkrime')}</div>
+        <div class="caption">${esc(busyStatus || `已完成 ${done} / ${total} 项`)}</div>
+        <div class="setup-meter ${allReady ? 'success' : ''}">
+          <div class="setup-meter-bar" style="width:${pct}%"></div>
+        </div>
+      </div>
     </div>
-    <div class="section-hd"><span>输入与外观</span></div>
+
+    <div class="group-hd"><div class="group-title">输入与外观</div></div>
     <div class="card">
       <div class="row">
-        <div class="badge b-blue">字</div>
+        <div class="symbol-tile azure">字</div>
         <div class="row-body">
           <div class="row-title">高峰客语 · 雾凇拼音</div>
-          <div class="row-desc" style="color:${ob.schemas_ok ? 'var(--ok)' : 'var(--text2)'}">
-            ${ob.schemas_ok ? `已就绪（共 ${S.schemas.length} 个方案），保留用户词库` : '尚未安装内置方案与词典，点击右侧一键安装'}
-          </div>
+          <div class="row-desc">${ob.schemas_ok ? '已安装' : '本地安装包'}</div>
         </div>
-        <button class="btn ${ob.schemas_ok ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''} onclick="post('installSchemas')">${ob.schemas_ok ? '重新部署' : '安装方案'}</button>
+        <button class="btn ${ob.schemas_ok ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''}
+                title="安装方案、词典和繁简/联想表，保留用户词库"
+                onclick="post('installSchemas')">${ob.schemas_ok ? '重新部署' : '安装方案'}</button>
       </div>
       <div class="row">
-        <div class="badge b-purple">✦</div>
+        <div class="symbol-tile purple">✦</div>
         <div class="row-body">
-          <div class="row-title">Windows TSF 输入法服务</div>
-          <div class="row-desc" style="color:${ob.tsf_ok ? 'var(--ok)' : 'var(--warn)'}">
-            ${ob.tsf_ok ? '已注册启用 · 按 Win+Space 切换输入法' : '未注册系统输入法服务，点击右侧授权注册'}
-          </div>
+          <div class="row-title">候选窗与输入法服务</div>
+          <div class="row-desc">${ob.tsf_ok ? '已启用 · Windows TSF' : 'TSF 输入法服务未注册'}</div>
         </div>
-        <button class="btn ${ob.tsf_ok ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''} onclick="${ob.tsf_ok ? 'curPage=3;render()' : "post('registerTsf')"}">${ob.tsf_ok ? '选主题' : '立即注册'}</button>
+        <button class="btn ${ob.tsf_ok ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''}
+                onclick="${ob.tsf_ok ? 'curPage=3;render()' : "post('registerTsf')"}">${ob.tsf_ok ? '选主题' : '启用'}</button>
       </div>
     </div>
-    <div class="section-hd">
-      <span>整句预测模型</span>
-      <div style="display:flex;gap:8px">
-        <button class="btn ${ob.models.every(m => m.installed) ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''} onclick="post('downloadModel',{index:-1})">${ob.models.every(m => m.installed) ? '全部更新' : '全部下载'}</button>
-        <button class="btn" onclick="post('openModelsDir')">模型目录</button>
-      </div>
+
+    <div class="group-hd">
+      <div class="group-title">整句预测模型</div>
+      <button class="btn group-action" ${busyStatus ? 'disabled' : ''}
+              title="下载完成后自动重新部署"
+              onclick="post('downloadModel',{index:-1})">${allModelsBtnLabel}</button>
     </div>
     <div class="card">
       ${ob.models.map((m, i) => `
         <div class="row">
-          <div class="badge ${i === 0 ? 'b-green' : 'b-amber'}">${i === 0 ? '客' : '普'}</div>
+          <div class="symbol-tile ${i === 0 ? 'mint' : 'coral'}">${i === 0 ? '客' : '汉'}</div>
           <div class="row-body">
-            <div class="row-title">${esc(m.title)} · ${esc(m.size_label)}</div>
-            <div class="row-desc" style="color:${m.installed ? 'var(--ok)' : 'var(--text2)'}">
-              ${m.installed ? `已安装（${esc(m.installed_size)}，SHA-256 校验通过）` : '未安装 · 下载后自动启用整句预测'}
-            </div>
+            <div class="row-title">${esc(m.title)}</div>
+            <div class="row-desc">${m.installed ? `已安装 · ${esc(m.installed_size)}` : `约 ${esc(m.size_label)}`}</div>
           </div>
-          <button class="btn ${m.installed ? '' : 'primary'}" ${busyStatus ? 'disabled' : ''} onclick="post('downloadModel',{index:${i}})">${m.installed ? '重新下载' : '下载模型'}</button>
+          <button class="btn" ${busyStatus ? 'disabled' : ''}
+                  title="下载后校验 SHA-256 并重新部署"
+                  onclick="post('downloadModel',{index:${i}})">${m.installed ? '重新下载' : '下载'}</button>
         </div>`).join('')}
     </div>
-    <div style="font-size:11.5px;color:var(--muted);padding:2px 4px">数据目录：${esc(S.user_dir)}</div>
   `;
 }
 
@@ -709,6 +1125,13 @@ function render() {
   else main.innerHTML = renderOnboarding();
 }
 
+document.addEventListener('keydown', e => {
+  if (curPage === 1 && detailSchemaId && (e.key === 'Escape' || (e.key === 'ArrowLeft' && e.altKey))) {
+    closeDetail();
+    e.preventDefault();
+  }
+});
+
 if (window.chrome && window.chrome.webview) {
   window.chrome.webview.addEventListener('message', ev => {
     const msg = ev.data;
@@ -718,6 +1141,7 @@ if (window.chrome && window.chrome.webview) {
       if (typeof msg.page === 'number' && msg.page >= 0 && msg.page <= 4) {
         curPage = msg.page;
         detailSchemaId = null;
+        openPopover = null;
       }
       applyDarkClass();
       render();

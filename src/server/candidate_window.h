@@ -71,6 +71,10 @@ class CandidateWindow {
                                    float max_w) const;
   void DrawClippedText(const std::wstring& text, IDWriteTextFormat* fmt,
                        const D2D1_RECT_F& rc, uint32_t rgb, float alpha = 1.0f);
+  void DrawMarqueeText(const std::wstring& text, IDWriteTextFormat* fmt,
+                       const D2D1_RECT_F& rc, float full_w, uint32_t rgb, float alpha = 1.0f);
+  void StopMarquee();
+  void SyncMarqueeState();
   int SymbolColumns() const;
   int VisiblePanelRows() const;
 
@@ -101,6 +105,11 @@ class CandidateWindow {
   CandidateUiState state_;
   std::vector<float> horiz_item_widths_;
   std::vector<std::wstring> effective_comments_;
+  bool has_any_overflow_ = false;
+  bool marquee_delay_pending_ = false;
+  bool marquee_running_ = false;
+  ULONGLONG marquee_start_ms_ = 0;
+  std::wstring marquee_sig_;
   float tabs_total_width_ = 0.0f;
   int symbol_cols_ = 7;
   int scroll_top_row_ = 0;

@@ -345,16 +345,38 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     return a.meta.id < b.meta.id;
   });
 
-  // Count models.
-  int model_count = 0;
+  // Enumerate models (for both count and 常规页「本地资源」popover).
+  struct ModelItem {
+    std::string id;
+    std::wstring title;
+    std::wstring size;
+  };
+  std::vector<ModelItem> models_list;
   const std::filesystem::path models_dir = std::filesystem::path(user_dir) / "models";
   if (std::filesystem::is_directory(models_dir, ec)) {
+    std::vector<std::filesystem::path> mpaths;
     for (const auto& entry : std::filesystem::directory_iterator(models_dir, ec)) {
       if (!entry.is_regular_file(ec)) continue;
-      const auto ext = entry.path().extension().string();
-      if (ext == ".klm" || ext == ".bin") ++model_count;
+      const auto fname = entry.path().filename().string();
+      if (fname.size() >= 5 && fname.compare(fname.size() - 5, 5, ".part") == 0) continue;
+      const auto sz = std::filesystem::file_size(entry.path(), ec);
+      if (ec || sz == 0) continue;
+      mpaths.push_back(entry.path());
+    }
+    std::sort(mpaths.begin(), mpaths.end());
+    for (const auto& mp : mpaths) {
+      const std::string fname = mp.filename().string();
+      std::wstring title = Utf8ToWide(fname);
+      if (fname == "hakka.klm") title = L"客语文法模型";
+      else if (fname == "zh-hans.klm") title = L"通用汉语文法模型";
+      else if (fname == "hakka_nlm.bin") title = L"客语神经模型";
+      else if (fname == "zh-hans_tlm.bin") title = L"通用汉语神经模型";
+      else if (fname == "hkhw.bin") title = L"手写识别模型";
+      const auto sz = std::filesystem::file_size(mp, ec);
+      models_list.push_back({fname, std::move(title), FormatSize(sz)});
     }
   }
+  const int model_count = static_cast<int>(models_list.size());
 
   const bool schemas_ok =
       std::filesystem::is_regular_file(schemas_dir / "hakka.toml", ec) &&
@@ -366,6 +388,14 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   os << "\"sys_dark\":" << (sys_dark ? "true" : "false") << ",";
   os << "\"user_dir\":" << JsonStr(user_dir) << ",";
   os << "\"model_count\":" << model_count << ",";
+  os << "\"models_list\":[";
+  for (size_t i = 0; i < models_list.size(); ++i) {
+    if (i) os << ",";
+    os << "{\"id\":" << JsonStr(models_list[i].id)
+       << ",\"title\":" << JsonStrW(models_list[i].title)
+       << ",\"size\":" << JsonStrW(models_list[i].size) << "}";
+  }
+  os << "],";
 
   // Config
   os << "\"config\":{";
@@ -436,6 +466,14 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     if (s.meta.kind == hkrime::win::SchemaKind::kPhonetic) kind_str = "phonetic";
     else if (s.meta.kind == hkrime::win::SchemaKind::kDoublePinyin) kind_str = "double_pinyin";
     else if (s.meta.kind == hkrime::win::SchemaKind::kTable) kind_str = "table";
+    auto write_wvec = [&](const char* key, const std::vector<std::wstring>& vec) {
+      os << "\"" << key << "\":[";
+      for (size_t j = 0; j < vec.size(); ++j) {
+        if (j) os << ",";
+        os << JsonStrW(vec[j]);
+      }
+      os << "],";
+    };
     os << "{";
     os << "\"id\":" << JsonStr(s.meta.id) << ",";
     os << "\"name\":" << JsonStrW(s.meta.name) << ",";
@@ -446,10 +484,17 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     os << "\"kind_label\":" << JsonStrW(s.meta.kind_label) << ",";
     os << "\"layouts\":" << JsonStrW(s.meta.layouts) << ",";
     os << "\"dictionary\":" << JsonStrW(s.meta.dictionary) << ",";
+    os << "\"script\":" << JsonStrW(s.meta.script) << ",";
+    os << "\"support_note\":" << JsonStrW(s.meta.support_note) << ",";
     os << "\"has_table\":" << (s.meta.has_table ? "true" : "false") << ",";
     os << "\"table_auto_select\":" << (s.meta.table_auto_select ? "true" : "false") << ",";
     os << "\"table_completion\":" << (s.meta.table_completion ? "true" : "false") << ",";
     os << "\"table_max_code_length\":" << s.meta.table_max_code_length << ",";
+    write_wvec("table_guide_tokens", s.meta.table_guide_tokens);
+    write_wvec("double_pinyin_initials", s.meta.double_pinyin_initials);
+    write_wvec("phonology_multigraph_initials", s.meta.phonology_multigraph_initials);
+    write_wvec("phonology_codas", s.meta.phonology_codas);
+    write_wvec("phonology_suffix_only", s.meta.phonology_suffix_only);
     os << "\"support_level\":" << s.support << ",";
     os << "\"enabled\":" << (s.enabled ? "true" : "false") << ",";
     os << "\"active\":" << (s.active ? "true" : "false");
@@ -915,8 +960,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
 
   const UINT sys_dpi = ::GetDpiForSystem();
   const float scale = static_cast<float>(sys_dpi ? sys_dpi : 96) / 96.0f;
-  const int win_w = static_cast<int>(880.0f * scale);
-  const int win_h = static_cast<int>(680.0f * scale);
+  const int win_w = static_cast<int>(860.0f * scale);
+  const int win_h = static_cast<int>(690.0f * scale);
   POINT cur{};
   ::GetCursorPos(&cur);
   HMONITOR mon = ::MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
@@ -929,7 +974,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   }
 
   app.hwnd = ::CreateWindowExW(
-      WS_EX_APPWINDOW, hkrime::win::kSettingsWndClassName, L"HKRIME 设置",
+      WS_EX_APPWINDOW, hkrime::win::kSettingsWndClassName, L"hkrime 输入法首选项",
       WS_OVERLAPPEDWINDOW, wx, wy, win_w, win_h, nullptr, nullptr, hinst, &app);
   if (!app.hwnd) {
     ::CoUninitialize();

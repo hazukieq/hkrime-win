@@ -146,3 +146,17 @@ target_compile_definitions(hkrime_win_bench PRIVATE
 if(MSVC)
   target_compile_options(hkrime_win_bench PRIVATE /utf-8 /W3)
 endif()
+
+# 6. hkrime_win_stress.exe: live Named Pipe concurrency, IPC fuzz & UI/marquee stress suite
+add_executable(hkrime_win_stress
+  src/tests/stress_suite.cc
+  src/server/app.manifest
+)
+target_include_directories(hkrime_win_stress PRIVATE src)
+target_link_libraries(hkrime_win_stress PRIVATE advapi32 user32)
+target_compile_definitions(hkrime_win_stress PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
+)
+if(MSVC)
+  target_compile_options(hkrime_win_stress PRIVATE /utf-8 /W3)
+endif()

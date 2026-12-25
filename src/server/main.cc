@@ -1137,11 +1137,17 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             }
             for (uint32_t i = slice.start_index; i < slice.end_exclusive; ++i) {
               hkrime::win::CandidateDisplayItem item;
-              if (snap->candidates[i].display_text) {
-                item.text = Utf8ToWide(snap->candidates[i].display_text);
+              const char* raw_disp = snap->candidates[i].display_text;
+              if (raw_disp) {
+                item.text = Utf8ToWide(raw_disp);
               }
-              if (snap->candidates[i].comment) {
-                item.comment = Utf8ToWide(snap->candidates[i].comment);
+              const char* raw_cmt = (snap->candidates[i].comment && *snap->candidates[i].comment)
+                                        ? snap->candidates[i].comment
+                                        : ((snap->candidates[i].reading && *snap->candidates[i].reading)
+                                               ? snap->candidates[i].reading
+                                               : nullptr);
+              if (raw_cmt && (!raw_disp || std::strcmp(raw_cmt, raw_disp) != 0)) {
+                item.comment = Utf8ToWide(raw_cmt);
               }
               ui.items.push_back(std::move(item));
             }

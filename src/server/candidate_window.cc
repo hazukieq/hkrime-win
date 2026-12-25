@@ -117,6 +117,7 @@ bool CandidateWindow::Create(HINSTANCE hinst) {
 }
 
 void CandidateWindow::Destroy() {
+  StopMarquee();
   DiscardResources();
   if (fmt_emoji_small_) { fmt_emoji_small_->Release(); fmt_emoji_small_ = nullptr; }
   if (fmt_emoji_) { fmt_emoji_->Release(); fmt_emoji_ = nullptr; }
@@ -190,6 +191,14 @@ std::wstring CandidateWindow::FitTailWithEllipsis(const std::wstring& s, IDWrite
   return L"\u2026" + s.substr(lo);
 }
 
+constexpr UINT_PTR kMarqueeDelayTimerId = 1;
+constexpr UINT_PTR kMarqueeTickTimerId = 2;
+constexpr UINT kMarqueeInitialDelayMs = 650;
+constexpr UINT kMarqueeLoopPauseMs = 900;
+constexpr UINT kMarqueeTickMs = 16;
+constexpr float kMarqueeSpeedPxPerSec = 36.0f;
+constexpr float kMarqueeGapPx = 32.0f;
+
 void CandidateWindow::DrawClippedText(const std::wstring& text, IDWriteTextFormat* fmt,
                                       const D2D1_RECT_F& rc, uint32_t rgb, float alpha) {
   if (!rt_ || !solid_brush_ || !fmt || text.empty() || rc.right <= rc.left || rc.bottom <= rc.top) {
@@ -199,16 +208,86 @@ void CandidateWindow::DrawClippedText(const std::wstring& text, IDWriteTextForma
   rt_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt, rc, solid_brush_, kTextOpts);
 }
 
+void CandidateWindow::DrawMarqueeText(const std::wstring& text, IDWriteTextFormat* fmt,
+                                      const D2D1_RECT_F& rc, float full_w,
+                                      uint32_t rgb, float alpha) {
+  if (!rt_ || !solid_brush_ || !fmt || text.empty() || rc.right <= rc.left || rc.bottom <= rc.top) {
+    return;
+  }
+  const float avail_w = rc.right - rc.left;
+  if (!marquee_running_ || full_w <= avail_w + 1.0f) {
+    DrawClippedText(text, fmt, rc, rgb, alpha);
+    return;
+  }
+  const float cycle_dist = full_w + kMarqueeGapPx;
+  const ULONGLONG scroll_ms = std::max<ULONGLONG>(
+      1, static_cast<ULONGLONG>((cycle_dist / kMarqueeSpeedPxPerSec) * 1000.0f));
+  const ULONGLONG loop_ms = scroll_ms + kMarqueeLoopPauseMs;
+  const ULONGLONG now = ::GetTickCount64();
+  const ULONGLONG elapsed = (now >= marquee_start_ms_) ? ((now - marquee_start_ms_) % loop_ms) : 0;
+  const float offset = (elapsed < scroll_ms)
+                           ? (static_cast<float>(elapsed) / 1000.0f) * kMarqueeSpeedPxPerSec
+                           : 0.0f;
+  solid_brush_->SetColor(RgbColor(rgb, alpha));
+  rt_->PushAxisAlignedClip(rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  const D2D1_RECT_F r1 = D2D1::RectF(rc.left - offset, rc.top, rc.left - offset + full_w + 12.0f, rc.bottom);
+  rt_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt, r1, solid_brush_,
+                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+  if (offset > 0.0f && rc.left - offset + cycle_dist < rc.right) {
+    const D2D1_RECT_F r2 = D2D1::RectF(rc.left - offset + cycle_dist, rc.top,
+                                       rc.left - offset + cycle_dist + full_w + 12.0f, rc.bottom);
+    rt_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt, r2, solid_brush_,
+                   D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+  }
+  rt_->PopAxisAlignedClip();
+}
+
+void CandidateWindow::StopMarquee() {
+  if (hwnd_) {
+    if (marquee_delay_pending_) ::KillTimer(hwnd_, kMarqueeDelayTimerId);
+    if (marquee_running_) ::KillTimer(hwnd_, kMarqueeTickTimerId);
+  }
+  marquee_delay_pending_ = false;
+  marquee_running_ = false;
+  marquee_start_ms_ = 0;
+}
+
+void CandidateWindow::SyncMarqueeState() {
+  if (!hwnd_ || !state_.visible || !has_any_overflow_ || state_.panel != PanelKind::kNone) {
+    StopMarquee();
+    marquee_sig_.clear();
+    return;
+  }
+  std::wstring sig = state_.horizontal ? L"H|" : L"V|";
+  sig += state_.page_label;
+  for (const auto& it : state_.items) {
+    sig.push_back(L'\x1F');
+    sig += it.text;
+  }
+  if (sig != marquee_sig_) {
+    StopMarquee();
+    marquee_sig_ = std::move(sig);
+    marquee_delay_pending_ = true;
+    ::SetTimer(hwnd_, kMarqueeDelayTimerId, kMarqueeInitialDelayMs, nullptr);
+  } else if (!marquee_running_ && !marquee_delay_pending_) {
+    marquee_delay_pending_ = true;
+    ::SetTimer(hwnd_, kMarqueeDelayTimerId, kMarqueeInitialDelayMs, nullptr);
+  }
+}
+
 void CandidateWindow::ApplyState(const CandidateUiState& state) {
   state_ = state;
   if (!hwnd_) return;
   if (!state_.visible || (state_.preedit.empty() && state_.page_label.empty() &&
                           state_.items.empty() && state_.tabs.empty())) {
+    StopMarquee();
+    marquee_sig_.clear();
     ::ShowWindow(hwnd_, SW_HIDE);
     return;
   }
   RebuildLayout();
   ResizeAndPosition();
+  SyncMarqueeState();
   if (!::IsWindowVisible(hwnd_)) {
     ::ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   }
@@ -218,6 +297,7 @@ void CandidateWindow::ApplyState(const CandidateUiState& state) {
 void CandidateWindow::RebuildLayout() {
   effective_comments_.assign(state_.items.size(), std::wstring());
   horiz_item_widths_.assign(state_.items.size(), 0.0f);
+  has_any_overflow_ = false;
   tabs_total_width_ = 0.0f;
   for (const auto& t : state_.tabs) {
     tabs_total_width_ += MeasureTextWidth(t, fmt_comment_) + 20.0f;
@@ -256,11 +336,21 @@ void CandidateWindow::RebuildLayout() {
     if (horizontal) {
       for (size_t i = 0; i < state_.items.size(); ++i) {
         const auto& it = state_.items[i];
-        float text_w = std::min(MeasureTextWidth(it.text, fmt_cand_), kHorizMaxItemTextW);
+        const float full_w = MeasureTextWidth(it.text, fmt_cand_);
+        if (full_w > kHorizMaxItemTextW + 1.0f) has_any_overflow_ = true;
+        float text_w = std::min(full_w, kHorizMaxItemTextW);
         float w = 24.0f + text_w + 14.0f;
         if (!effective_comments_[i].empty()) w += raw_comment_widths[i] + 2.0f;
         w = std::max(w, 44.0f);
         horiz_item_widths_[i] = w;
+      }
+    } else {
+      for (size_t i = 0; i < state_.items.size(); ++i) {
+        const auto& it = state_.items[i];
+        const float full_w = MeasureTextWidth(it.text, fmt_cand_);
+        const float cmt_w = effective_comments_[i].empty() ? 0.0f : raw_comment_widths[i];
+        const float max_avail = std::max(30.0f, kMaxVertCardW - kPadX - 32.0f - cmt_w);
+        if (full_w > max_avail + 1.0f) has_any_overflow_ = true;
       }
     }
   } else {
@@ -736,10 +826,11 @@ void CandidateWindow::Paint() {
                               : 0.0f;
       const float text_max_right = std::max(x + 24.0f, clamped_right - 6.0f - cmt_w);
       const float full_text_w = MeasureTextWidth(it.text, fmt_cand_);
-      const float text_w = std::min({full_text_w, kHorizMaxItemTextW, text_max_right - (x + 21.0f)});
-      DrawClippedText(it.text, fmt_cand_,
+      const float avail_w = std::min(kHorizMaxItemTextW, text_max_right - (x + 21.0f));
+      const float text_w = std::min(full_text_w, avail_w);
+      DrawMarqueeText(it.text, fmt_cand_,
                       D2D1::RectF(x + 21.0f, y, x + 21.0f + std::max(8.0f, text_w) + 2.0f, y + row_h),
-                      active ? pal.selected_text : pal.text);
+                      full_text_w, active ? pal.selected_text : pal.text);
       if (has_cmt && fmt_comment_) {
         const float cx = x + 21.0f + text_w + 5.0f;
         if (cx + 10.0f < clamped_right - 4.0f) {
@@ -769,9 +860,9 @@ void CandidateWindow::Paint() {
       const float avail_text_w = std::max(30.0f, right_limit - 32.0f - cmt_w);
       const float full_w = MeasureTextWidth(it.text, fmt_cand_);
       const float draw_w = std::min(full_w, avail_text_w);
-      DrawClippedText(it.text, fmt_cand_,
+      DrawMarqueeText(it.text, fmt_cand_,
                       D2D1::RectF(32.0f, y, 32.0f + draw_w + 2.0f, y + row_h),
-                      active ? pal.selected_text : pal.text);
+                      full_w, active ? pal.selected_text : pal.text);
       if (has_cmt && fmt_comment_) {
         const float cx = 32.0f + draw_w + kCommentGap;
         if (cx + 8.0f < right_limit) {
@@ -818,6 +909,28 @@ LRESULT CALLBACK CandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
 LRESULT CandidateWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
+    case WM_TIMER:
+      if (wp == kMarqueeDelayTimerId) {
+        ::KillTimer(hwnd_, kMarqueeDelayTimerId);
+        marquee_delay_pending_ = false;
+        if (state_.visible && has_any_overflow_ && state_.panel == PanelKind::kNone) {
+          marquee_running_ = true;
+          marquee_start_ms_ = ::GetTickCount64();
+          ::SetTimer(hwnd_, kMarqueeTickTimerId, kMarqueeTickMs, nullptr);
+          Paint();
+        }
+        return 0;
+      }
+      if (wp == kMarqueeTickTimerId) {
+        if (!marquee_running_ || !state_.visible || !has_any_overflow_ ||
+            state_.panel != PanelKind::kNone) {
+          StopMarquee();
+        } else {
+          Paint();
+        }
+        return 0;
+      }
+      return 0;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       ::BeginPaint(hwnd_, &ps);
