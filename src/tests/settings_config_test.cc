@@ -18,7 +18,7 @@ std::filesystem::path MakeTempDir() {
 
 void TestConfigRoundTrip() {
   const auto dir = MakeTempDir();
-  const std::string dir_str = dir.u8string();
+  const std::string dir_str = dir.string();
 
   hkrime::win::AppConfig cfg;
   cfg.color_scheme = "dark";

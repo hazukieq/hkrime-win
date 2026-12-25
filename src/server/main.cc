@@ -1401,14 +1401,20 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ctx->tray_schema_ids.clear();
         {
           std::lock_guard<std::mutex> lk(ctx->st->mu);
-          const auto rows = CollectMenuSchemas(ctx->st->engine, ctx->st->cfg);
+          const auto rows = GetMenuSchemaRows(ctx->st->engine, ctx->st->cfg);
           UINT idx = 0;
+          UINT checked_id = 0;
           for (const auto& r : rows) {
             if (!r.enabled && !r.current) continue;
             ctx->tray_schema_ids.push_back(r.id);
-            UINT flags = MF_STRING | (r.current ? (MF_CHECKED | MF_RADIOCHECK) : 0);
-            ::AppendMenuW(schema_menu, flags, kMenuSchemaBase + idx, r.name.c_str());
+            const UINT item_id = kMenuSchemaBase + idx;
+            ::AppendMenuW(schema_menu, MF_STRING, item_id, r.name.c_str());
+            if (r.current) checked_id = item_id;
             ++idx;
+          }
+          if (idx > 0 && checked_id != 0) {
+            ::CheckMenuRadioItem(schema_menu, kMenuSchemaBase, kMenuSchemaBase + idx - 1,
+                                 checked_id, MF_BYCOMMAND);
           }
         }
         if (!ctx->tray_schema_ids.empty()) {
