@@ -547,6 +547,68 @@ ThemePalette ResolveThemePalette(const std::string& color_scheme, const std::str
               : MakeLight("default", L"苹果浅色", 0xF6F7FA, 0xD8DCE3, 0x141519, 0x727680, 0x007AFF);
 }
 
+std::string DefaultUserDataDir() {
+  wchar_t buf[MAX_PATH] = {};
+  DWORD n = ::GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
+  std::filesystem::path base = (n > 0 && n < MAX_PATH) ? std::filesystem::path(buf)
+                                                       : std::filesystem::current_path();
+  std::filesystem::path dir = base / L"hkrime";
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  int u8len = ::WideCharToMultiByte(CP_UTF8, 0, dir.wstring().c_str(), -1, nullptr, 0, nullptr, nullptr);
+  std::string out(u8len > 1 ? u8len - 1 : 0, '\0');
+  if (u8len > 1) {
+    ::WideCharToMultiByte(CP_UTF8, 0, dir.wstring().c_str(), -1, out.data(), u8len, nullptr, nullptr);
+  }
+  return out;
+}
+
+std::string ResolveUserDataDir() {
+  HKEY hkey = nullptr;
+  if (::RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\HKRIME", 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
+    wchar_t wbuf[MAX_PATH * 2] = {};
+    DWORD type = 0;
+    DWORD cb = sizeof(wbuf);
+    const LONG rc = ::RegQueryValueExW(hkey, L"UserDataDir", nullptr, &type,
+                                       reinterpret_cast<BYTE*>(wbuf), &cb);
+    ::RegCloseKey(hkey);
+    if (rc == ERROR_SUCCESS && type == REG_SZ && wbuf[0] != L'\0') {
+      std::filesystem::path p(wbuf);
+      std::error_code ec;
+      std::filesystem::create_directories(p, ec);
+      int u8len = ::WideCharToMultiByte(CP_UTF8, 0, p.wstring().c_str(), -1, nullptr, 0, nullptr, nullptr);
+      std::string out(u8len > 1 ? u8len - 1 : 0, '\0');
+      if (u8len > 1) {
+        ::WideCharToMultiByte(CP_UTF8, 0, p.wstring().c_str(), -1, out.data(), u8len, nullptr, nullptr);
+      }
+      if (!out.empty()) return out;
+    }
+  }
+  return DefaultUserDataDir();
+}
+
+bool SetCustomUserDataDir(const std::string& dir) {
+  HKEY hkey = nullptr;
+  if (::RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\HKRIME", 0, nullptr, 0,
+                        KEY_SET_VALUE, nullptr, &hkey, nullptr) != ERROR_SUCCESS) {
+    return false;
+  }
+  bool ok = false;
+  if (dir.empty()) {
+    LONG rc = ::RegDeleteValueW(hkey, L"UserDataDir");
+    ok = (rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND);
+  } else {
+    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0);
+    std::wstring wdir(wlen > 0 ? wlen : 1, L'\0');
+    if (wlen > 0) ::MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, wdir.data(), wlen);
+    ok = (::RegSetValueExW(hkey, L"UserDataDir", 0, REG_SZ,
+                           reinterpret_cast<const BYTE*>(wdir.c_str()),
+                           static_cast<DWORD>(wdir.size() * sizeof(wchar_t))) == ERROR_SUCCESS);
+  }
+  ::RegCloseKey(hkey);
+  return ok;
+}
+
 AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
   ReloadUserThemes(user_dir);
   AppConfig cfg;
@@ -634,12 +696,17 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
     if (auto v = (*inp)["kaomoji"].value<bool>()) cfg.kaomoji = *v;
     if (auto v = (*inp)["custom_phrase"].value<bool>()) cfg.custom_phrase = *v;
     if (auto v = (*inp)["english_mix"].value<bool>()) cfg.english_mix = *v;
+    if (auto v = (*inp)["quick_menu"].value<bool>()) cfg.quick_menu = *v;
     if (auto v = (*inp)["grammar"].value<bool>()) cfg.grammar = *v;
     if (auto v = (*inp)["neural_lm"].value<bool>()) cfg.neural_lm = *v;
     if (auto v = (*inp)["fuzzy_mn"].value<bool>()) cfg.fuzzy_mn = *v;
     if (auto v = (*inp)["fuzzy_pt"].value<bool>()) cfg.fuzzy_pt = *v;
     if (auto v = (*inp)["fuzzy_nng"].value<bool>()) cfg.fuzzy_nng = *v;
     if (auto v = (*inp)["typo_corrections"].value<bool>()) cfg.typo_corrections = *v;
+  }
+  if (const auto* syn = doc["sync"].as_table()) {
+    if (auto v = (*syn)["dir"].value<std::string>()) cfg.sync_dir = *v;
+    if (auto v = (*syn)["device_id"].value<std::string>()) cfg.device_id = *v;
   }
 
   const toml::table st = ParseTomlFile(dir / "state.toml");
@@ -668,12 +735,20 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
   os << "kaomoji = " << (cfg.kaomoji ? "true" : "false") << "\n";
   os << "custom_phrase = " << (cfg.custom_phrase ? "true" : "false") << "\n";
   os << "english_mix = " << (cfg.english_mix ? "true" : "false") << "\n";
+  os << "quick_menu = " << (cfg.quick_menu ? "true" : "false") << "\n";
   os << "grammar = " << (cfg.grammar ? "true" : "false") << "\n";
   os << "neural_lm = " << (cfg.neural_lm ? "true" : "false") << "\n";
   os << "fuzzy_mn = " << (cfg.fuzzy_mn ? "true" : "false") << "\n";
   os << "fuzzy_pt = " << (cfg.fuzzy_pt ? "true" : "false") << "\n";
   os << "fuzzy_nng = " << (cfg.fuzzy_nng ? "true" : "false") << "\n";
   os << "typo_corrections = " << (cfg.typo_corrections ? "true" : "false") << "\n";
+  if (!cfg.sync_dir.empty() || !cfg.device_id.empty()) {
+    os << "\n[sync]\n";
+    os << "dir = \"" << EscapeToml(cfg.sync_dir) << "\"\n";
+    if (!cfg.device_id.empty()) {
+      os << "device_id = \"" << EscapeToml(cfg.device_id) << "\"\n";
+    }
+  }
 
   os << "\n[schemas]\n";
   os << "enabled = [";

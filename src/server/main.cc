@@ -40,6 +40,8 @@ enum TrayMenuId : UINT {
   kMenuHandwriting = 2005,
   kMenuSymbols = 2006,
   kMenuClipboard = 2007,
+  kMenuSync = 2008,
+  kMenuSchemaBase = 2100,
 };
 
 constexpr UINT kWmOpenToolPanel = WM_APP + 122;
@@ -82,14 +84,7 @@ std::wstring BuildSessionPipeName() {
 }
 
 std::string ResolveUserDir() {
-  char buf[MAX_PATH] = {};
-  DWORD n = ::GetEnvironmentVariableA("APPDATA", buf, MAX_PATH);
-  std::filesystem::path base = (n > 0 && n < MAX_PATH) ? std::filesystem::path(buf)
-                                                        : std::filesystem::current_path();
-  std::filesystem::path dir = base / "hkrime";
-  std::error_code ec;
-  std::filesystem::create_directories(dir, ec);
-  return dir.string();
+  return hkrime::win::ResolveUserDataDir();
 }
 
 bool ReadExact(HANDLE pipe, void* dst, DWORD bytes) {
@@ -870,6 +865,19 @@ void HandleClient(HANDLE pipe, ServerState& st) {
 
       if (op == hkrime::win::OpCode::kPing) {
         handled = true;
+      } else if (op == hkrime::win::OpCode::kSyncNow) {
+        st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
+        if (!st.cfg.sync_dir.empty()) {
+          std::string dev = st.cfg.device_id;
+          if (dev.empty()) {
+            char comp[128] = {};
+            DWORD sz = sizeof(comp);
+            dev = ::GetComputerNameA(comp, &sz) ? (std::string("win-") + comp) : "win";
+          }
+          handled = hk_engine_sync_dir(st.engine, st.cfg.sync_dir.c_str(), dev.c_str());
+        } else {
+          handled = hk_engine_flush(st.engine);
+        }
       } else if (op == hkrime::win::OpCode::kReloadConfig) {
         const std::string prev_schema = st.cfg.active_schema;
         st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
@@ -942,6 +950,11 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           }
         } else if (st.active_panel == kind) {
           st.active_panel = hkrime::win::PanelKind::kNone;
+        } else if (kind == hkrime::win::PanelKind::kQuickMenu && !st.cfg.quick_menu) {
+          handled = false;
+          panel_open = false;
+          ui = hkrime::win::CandidateUiState{};
+          break;
         } else {
           if (st.sess) hk_session_reset(st.sess);
           st.page = 0;
@@ -1162,6 +1175,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         op != hkrime::win::OpCode::kSetAsciiMode &&
         op != hkrime::win::OpCode::kPollPendingPanel &&
         op != hkrime::win::OpCode::kReloadConfig &&
+        op != hkrime::win::OpCode::kSyncNow &&
         op != hkrime::win::OpCode::kDeploy) {
       PostUiUpdate(st, ui);
     } else if (op == hkrime::win::OpCode::kReloadConfig && panel_open) {
@@ -1219,6 +1233,7 @@ struct HostContext {
   HWND last_non_hkrime_fg = nullptr;
   NOTIFYICONDATAW nid{};
   bool tray_added = false;
+  std::vector<std::string> tray_schema_ids;
 };
 
 void ShowToolWindow(HostContext* ctx, hkrime::win::PanelKind kind, bool toggle = false) {
@@ -1382,12 +1397,33 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           ctx->last_non_hkrime_fg = prev_fg;
         }
         HMENU menu = ::CreatePopupMenu();
+        HMENU schema_menu = ::CreatePopupMenu();
+        ctx->tray_schema_ids.clear();
+        {
+          std::lock_guard<std::mutex> lk(ctx->st->mu);
+          const auto rows = CollectMenuSchemas(ctx->st->engine, ctx->st->cfg);
+          UINT idx = 0;
+          for (const auto& r : rows) {
+            if (!r.enabled && !r.current) continue;
+            ctx->tray_schema_ids.push_back(r.id);
+            UINT flags = MF_STRING | (r.current ? (MF_CHECKED | MF_RADIOCHECK) : 0);
+            ::AppendMenuW(schema_menu, flags, kMenuSchemaBase + idx, r.name.c_str());
+            ++idx;
+          }
+        }
+        if (!ctx->tray_schema_ids.empty()) {
+          ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(schema_menu), L"切换方案");
+          ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        } else {
+          ::DestroyMenu(schema_menu);
+        }
         ::AppendMenuW(menu, MF_STRING, kMenuHandwriting, L"手写输入\tCtrl+Shift+;");
         ::AppendMenuW(menu, MF_STRING, kMenuSymbols, L"符号与表情\tCtrl+Shift+,");
         ::AppendMenuW(menu, MF_STRING, kMenuClipboard, L"剪切板历史\tCtrl+Shift+.");
         ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         ::AppendMenuW(menu, MF_STRING, kMenuOpenSettings, L"HKRIME 设置…");
         ::AppendMenuW(menu, MF_STRING, kMenuOpenDir, L"打开配置目录");
+        ::AppendMenuW(menu, MF_STRING, kMenuSync, L"同步词库");
         ::AppendMenuW(menu, MF_STRING, kMenuDeploy, L"重新部署词典");
         ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         ::AppendMenuW(menu, MF_STRING, kMenuExit, L"退出 HKRIME 后台服务");
@@ -1401,6 +1437,26 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: {
       const UINT id = LOWORD(wp);
+      if (id >= kMenuSchemaBase &&
+          id < kMenuSchemaBase + static_cast<UINT>(ctx->tray_schema_ids.size())) {
+        const std::string sid = ctx->tray_schema_ids[id - kMenuSchemaBase];
+        {
+          std::lock_guard<std::mutex> lk(ctx->st->mu);
+          if (ctx->st->cfg.active_schema != sid) {
+            ctx->st->cfg.active_schema = sid;
+            SaveConfigLocked(*ctx->st);
+            if (!ctx->st->sess || !hk_session_select_schema(ctx->st->sess, sid.c_str())) {
+              RecreateSessionLocked(*ctx->st, sid);
+            } else {
+              ApplyRuntimeConfigLocked(*ctx->st);
+              ctx->st->page = 0;
+              ctx->st->cursor_in_page = 0;
+            }
+          }
+        }
+        NotifySettingsRefresh(*ctx->st);
+        return 0;
+      }
       if (id == kMenuHandwriting || id == kMenuSymbols || id == kMenuClipboard) {
         if (ctx->last_non_hkrime_fg && ::IsWindow(ctx->last_non_hkrime_fg) &&
             ::IsWindowVisible(ctx->last_non_hkrime_fg)) {
@@ -1416,6 +1472,23 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       } else if (id == kMenuOpenDir) {
         std::wstring dir = Utf8ToWide(ctx->st->user_dir);
         ::ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      } else if (id == kMenuSync) {
+        ServerState* st_ptr = ctx->st;
+        std::thread([st_ptr]() {
+          std::lock_guard<std::mutex> lk(st_ptr->mu);
+          st_ptr->cfg = hkrime::win::LoadAppConfig(st_ptr->user_dir, st_ptr->engine);
+          if (!st_ptr->cfg.sync_dir.empty()) {
+            std::string dev = st_ptr->cfg.device_id;
+            if (dev.empty()) {
+              char comp[128] = {};
+              DWORD sz = sizeof(comp);
+              dev = ::GetComputerNameA(comp, &sz) ? (std::string("win-") + comp) : "win";
+            }
+            hk_engine_sync_dir(st_ptr->engine, st_ptr->cfg.sync_dir.c_str(), dev.c_str());
+          } else {
+            hk_engine_flush(st_ptr->engine);
+          }
+        }).detach();
       } else if (id == kMenuDeploy) {
         ServerState* st_ptr = ctx->st;
         std::thread([st_ptr]() {

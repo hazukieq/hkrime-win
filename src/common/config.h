@@ -66,6 +66,7 @@ struct AppConfig {
   bool kaomoji = true;  // ywz
   bool custom_phrase = true;
   bool english_mix = true;
+  bool quick_menu = true;
   bool grammar = true;
   bool neural_lm = true;
   bool fuzzy_mn = false;
@@ -76,6 +77,10 @@ struct AppConfig {
   // [schemas.<id>]
   std::map<std::string, SchemaPrefs> schemas;
 
+  // [sync]
+  std::string sync_dir;
+  std::string device_id;
+
   // state.toml
   std::string active_schema = "hakka";
 };
@@ -85,6 +90,9 @@ void ReloadUserThemes(const std::string& user_dir);
 std::vector<ThemeOptionInfo> GetAllThemeOptions();
 bool IsWindowsDarkMode();
 ThemePalette ResolveThemePalette(const std::string& color_scheme, const std::string& color_mode);
+std::string DefaultUserDataDir();
+std::string ResolveUserDataDir();
+bool SetCustomUserDataDir(const std::string& dir);
 AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine);
 bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg);
 bool SaveActiveSchema(const std::string& user_dir, const std::string& schema_id);

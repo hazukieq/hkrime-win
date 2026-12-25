@@ -160,3 +160,21 @@ target_compile_definitions(hkrime_win_stress PRIVATE
 if(MSVC)
   target_compile_options(hkrime_win_stress PRIVATE /utf-8 /W3)
 endif()
+
+# 7. hkrime_win_settings_test.exe: Settings config.toml round-trip & theme palette unit tests
+add_executable(hkrime_win_settings_test
+  src/tests/settings_config_test.cc
+  src/common/config.cc
+)
+target_include_directories(hkrime_win_settings_test PRIVATE
+  src
+  "${HKRIME_CORE_DIR}/include"
+  "${HKRIME_CORE_DIR}/third_party"
+)
+target_link_libraries(hkrime_win_settings_test PRIVATE advapi32 user32 shell32)
+target_compile_definitions(hkrime_win_settings_test PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS HKRIME_NO_CORE_ENGINE
+)
+if(MSVC)
+  target_compile_options(hkrime_win_settings_test PRIVATE /utf-8 /W3)
+endif()

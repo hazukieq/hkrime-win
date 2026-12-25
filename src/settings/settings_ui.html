@@ -87,6 +87,7 @@ html, body {
 .tile.popup { background: #1385f7; }
 .tile.colors { background: #a356de; }
 .tile.resources { background: #22ad76; }
+.tile.about { background: #4f7cff; }
 
 /* Right content pane */
 .content-col { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
@@ -487,6 +488,8 @@ const NAV = [
     svg: '<svg viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13c1.1 0 1.8-.6 1.8-1.4 0-.4-.2-.7-.4-1-.2-.3-.4-.6-.4-1 0-.7.6-1.2 1.3-1.2h1.4A2.8 2.8 0 0 0 14.5 7C14.5 3.9 11.6 1.5 8 1.5zM4.5 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm2-3a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm3 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm2.3 2.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>' },
   { id: 4, cls: 'resources', name: '引导',
     svg: '<svg viewBox="0 0 16 16"><path d="M8 1.5l1.9 4.6 4.6 1.9-4.6 1.9L8 14.5l-1.9-4.6L1.5 8l4.6-1.9L8 1.5z"/></svg>' },
+  { id: 5, cls: 'about', name: '关于',
+    svg: '<svg viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zm0 2.7a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zM7.1 7h1.8v4.8H7.1V7z"/></svg>' },
 ];
 
 const RESOURCE_BADGES = {
@@ -513,6 +516,7 @@ function badgeFor(id, fallbackName) {
 let S = null;
 let curPage = 0;
 let detailSchemaId = null;
+let wikiDetailOpen = false;
 let openPopover = null; // 'schemas' | 'models' | null
 let busyStatus = '';
 let busyProgress = 0;
@@ -593,9 +597,15 @@ function useSchema(sid) {
 }
 
 function closeDetail() {
-  if (!detailSchemaId) return;
-  detailSchemaId = null;
-  render();
+  if (detailSchemaId) {
+    detailSchemaId = null;
+    render();
+    return;
+  }
+  if (wikiDetailOpen) {
+    wikiDetailOpen = false;
+    render();
+  }
 }
 
 function copyResourceIds(kind) {
@@ -622,6 +632,7 @@ function renderNav() {
     el.onclick = () => {
       curPage = Number(el.dataset.page);
       detailSchemaId = null;
+      wikiDetailOpen = false;
       openPopover = null;
       render();
     };
@@ -631,6 +642,9 @@ function renderNav() {
   if (curPage === 1 && detailSchemaId) {
     backBtn.style.display = 'flex';
     titleEl.textContent = '方案详情';
+  } else if (curPage === 5 && wikiDetailOpen) {
+    backBtn.style.display = 'flex';
+    titleEl.textContent = '使用文档 / Wiki';
   } else {
     backBtn.style.display = 'none';
     titleEl.textContent = NAV[curPage]?.name || '常规';
@@ -714,6 +728,12 @@ function renderGeneral() {
         <div class="example">custom_phrase.tsv</div>
         <div class="switch ${c.custom_phrase ? 'on' : ''}"></div>
       </div>
+      <div class="row clickable" title="开启或关闭悬浮快捷设置菜单热键" onclick="saveConfig({quick_menu:!S.config.quick_menu})">
+        <div class="symbol-tile purple">单</div>
+        <div class="row-body"><div class="row-title">快捷菜单</div></div>
+        <div class="example">Ctrl+Shift+/ · F4</div>
+        <div class="switch ${c.quick_menu !== false ? 'on' : ''}"></div>
+      </div>
     </div>
 
     <div class="group-hd"><div class="group-title">本地资源</div></div>
@@ -735,6 +755,28 @@ function renderGeneral() {
         <span>配置目录</span>
       </button>
       ${openPopover ? renderResourcePopover(openPopover) : ''}
+    </div>
+
+    <div class="group-hd"><div class="group-title">目录与跨设备同步</div></div>
+    <div class="card">
+      <div class="row">
+        <div class="symbol-tile azure">目</div>
+        <div class="row-body">
+          <div class="row-title">用户配置目录</div>
+          <div class="row-desc">${esc(S.user_dir)}${S.is_custom_user_dir ? '' : '（默认）'}</div>
+        </div>
+        <button class="btn" onclick="post('chooseUserDir')">更换目录</button>
+        <button class="btn" ${S.is_custom_user_dir ? '' : 'disabled'} onclick="post('resetUserDir')">恢复默认</button>
+      </div>
+      <div class="row">
+        <div class="symbol-tile mint">同</div>
+        <div class="row-body">
+          <div class="row-title">同步目录</div>
+          <div class="row-desc">${c.sync_dir ? esc(c.sync_dir) : '未设置（指向网盘/Syncthing 文件夹，按设备 ID 无损合并 .hkudb）'}</div>
+        </div>
+        <button class="btn" onclick="post('chooseSyncDir')">选择目录</button>
+        <button class="btn primary" onclick="post('syncNow')">立即同步</button>
+      </div>
     </div>
   `;
 }
@@ -1120,6 +1162,112 @@ function renderOnboarding() {
   `;
 }
 
+function renderAbout() {
+  const repos = [
+    ['hkrime-win', 'Windows 10/11 TSF 桌面前端与设置面板', 'https://github.com/hazukieq/hkrime-win'],
+    ['hkrime-builtin-schemas', '三端统一内置公开方案与词库（全部 8 套）', 'https://github.com/hazukieq/hkrime-builtin-schemas'],
+    ['hkrime-model', '公开 KenLM / Transformer / 手写识别模型仓库', 'https://github.com/hazukieq/hkrime-model'],
+    ['hkrime', 'Android 客户端与项目文档主页', 'https://github.com/hazukieq/hkrime'],
+  ];
+  return `
+    <div class="card">
+      <div class="row">
+        <div class="symbol-tile azure">客</div>
+        <div class="row-body">
+          <div class="row-title">HKRIME 输入法</div>
+          <div class="row-desc">v1.6.1 · Windows 10/11 TSF 桌面端 · hkrime-core 零依赖 C++17 引擎</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="group-hd"><div class="group-title">帮助与文档</div></div>
+    <div class="card">
+      <div class="row clickable" onclick="wikiDetailOpen=true;render()">
+        <div class="symbol-tile azure">书</div>
+        <div class="row-body">
+          <div class="row-title">使用文档 / Wiki</div>
+          <div class="row-desc">快捷键速查、多方案共用词库、离线模型与常见问题排查</div>
+        </div>
+        <span style="opacity:.5;font-size:15px">›</span>
+      </div>
+      <div class="row clickable" onclick="post('openUrl',{url:'https://github.com/hazukieq/hkrime/wiki'})">
+        <div class="symbol-tile mint">网</div>
+        <div class="row-body">
+          <div class="row-title">在线 Wiki 完整版</div>
+          <div class="row-desc">https://github.com/hazukieq/hkrime/wiki</div>
+        </div>
+        <span style="opacity:.5;font-size:13px">↗</span>
+      </div>
+    </div>
+
+    <div class="group-hd"><div class="group-title">项目仓库与许可</div></div>
+    <div class="card">
+      ${repos.map(([name, desc, url]) => `
+        <div class="row clickable" onclick="post('openUrl',{url:'${url}'})">
+          <div class="row-body">
+            <div class="row-title">${esc(name)}</div>
+            <div class="row-desc">${esc(desc)}</div>
+          </div>
+          <span style="opacity:.5;font-size:13px">↗</span>
+        </div>`).join('')}
+      <div class="row">
+        <div class="row-body">
+          <div class="row-title">开源许可与隐私声明</div>
+          <div class="row-desc">GPL-3.0 · 全部解码、词频学习与手写识别均在本地离线运行，零云端上报</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderWikiDetail() {
+  const sections = [
+    ['快捷键速查', [
+      ['中 / 英文切换', '单击 Shift 键即时切换中文输入与英文直出'],
+      ['快捷设置菜单', 'Ctrl+Shift+/、F4 或 Ctrl+` 打开四页签悬浮菜单（方案 / 开关 / 主题 / 说明），可在「常规」中关闭'],
+      ['候选翻页与选词', '横排：←→ 选词、↑↓ / - = / , . 翻页；竖排：↑↓ 选词、←→ / - = 翻页'],
+      ['独立工具面板', '手写板 Ctrl+Shift+; · 符号与表情 Ctrl+Shift+, · 剪切板历史 Ctrl+Shift+.'],
+      ['系统托盘切换方案', '右键点击系统托盘 HKRIME 图标 →「切换方案」可直接单选切换全部已启用方案'],
+    ]],
+    ['多方案共用词库', [
+      ['高峰客语 & 通用版', 'hakka 与 hakka_general 共用同一份编译词典（hakka.hkdict）与用户词库（hakka.hkudb）'],
+      ['雾凇拼音 & 小鹤双拼', 'rime_ice 与 double_pinyin_flypy 共用同一份编译词典（rime_ice.hkdict）与用户词库（rime_ice.hkudb）'],
+      ['内置全 8 套方案', '支持高峰客语、高峰客语·通用、雾凇拼音、小鹤双拼、五笔86、五笔画、部件拆字、雲龍國際音標'],
+    ]],
+    ['离线模型与隐私', [
+      ['公开模型源', '引导页一键从 hazukieq/hkrime-model 下载并校验 SHA-256（hakka.klm、zh-hans.klm、zh-hans_tlm.bin、hkhw.bin）'],
+      ['数据目录与备份', '用户配置与词库位于 %APPDATA%\\hkrime\\，换机只需备份 userdb\\*.hkudb 与 config.toml'],
+    ]],
+    ['常见问题排查', [
+      ['偶发空格/按键滞后或连击', '若使用 2.4GHz 无线键盘，邻近 USB 3.0 线缆（如手机数据线）会产生射频干扰导致丢松键包，建议换用有线连接或 USB 2.0 延长线拉开距离'],
+      ['候选窗主题热重载', '在 %APPDATA%\\hkrime\\themes\\ 放入自定义 *.json 后，在「主题」页点击刷新即可实时生效'],
+    ]],
+  ];
+  return sections.map(([title, items]) => `
+    <div class="group-hd"><div class="group-title">${esc(title)}</div></div>
+    <div class="card">
+      ${items.map(([k, v]) => `
+        <div class="row">
+          <div class="row-body">
+            <div class="row-title">${esc(k)}</div>
+            <div class="row-desc">${esc(v)}</div>
+          </div>
+        </div>`).join('')}
+    </div>
+  `).join('') + `
+    <div class="group-hd"></div>
+    <div class="card">
+      <div class="row clickable" onclick="post('openUrl',{url:'https://github.com/hazukieq/hkrime/wiki'})">
+        <div class="row-body">
+          <div class="row-title">在浏览器中打开在线 Wiki</div>
+          <div class="row-desc">查看完整图文说明、词典格式规范与自定义主题教程</div>
+        </div>
+        <span style="opacity:.5;font-size:13px">↗</span>
+      </div>
+    </div>
+  `;
+}
+
 function render() {
   if (!S) return;
   renderNav();
@@ -1128,11 +1276,13 @@ function render() {
   else if (curPage === 1) main.innerHTML = detailSchemaId ? renderSchemaDetail() : renderSchemas();
   else if (curPage === 2) main.innerHTML = renderCandidate();
   else if (curPage === 3) main.innerHTML = renderThemes();
-  else main.innerHTML = renderOnboarding();
+  else if (curPage === 4) main.innerHTML = renderOnboarding();
+  else main.innerHTML = wikiDetailOpen ? renderWikiDetail() : renderAbout();
 }
 
 document.addEventListener('keydown', e => {
-  if (curPage === 1 && detailSchemaId && (e.key === 'Escape' || (e.key === 'ArrowLeft' && e.altKey))) {
+  if (((curPage === 1 && detailSchemaId) || (curPage === 5 && wikiDetailOpen)) &&
+      (e.key === 'Escape' || (e.key === 'ArrowLeft' && e.altKey))) {
     closeDetail();
     e.preventDefault();
   }
@@ -1144,9 +1294,10 @@ if (window.chrome && window.chrome.webview) {
     if (!msg) return;
     if (msg.type === 'state') {
       S = msg.state;
-      if (typeof msg.page === 'number' && msg.page >= 0 && msg.page <= 4) {
+      if (typeof msg.page === 'number' && msg.page >= 0 && msg.page <= 5) {
         curPage = msg.page;
         detailSchemaId = null;
+        wikiDetailOpen = false;
         openPopover = null;
       }
       applyDarkClass();

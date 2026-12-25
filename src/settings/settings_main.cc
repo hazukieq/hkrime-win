@@ -54,20 +54,7 @@ std::string WideToUtf8(const std::wstring& w) {
 }
 
 std::string ResolveUserDir() {
-  wchar_t* appdata = nullptr;
-  std::wstring base;
-  if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata)) && appdata) {
-    base = appdata;
-    ::CoTaskMemFree(appdata);
-  } else {
-    wchar_t buf[MAX_PATH] = {};
-    ::GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
-    base = buf;
-  }
-  const std::filesystem::path dir = std::filesystem::path(base) / L"hkrime";
-  std::error_code ec;
-  std::filesystem::create_directories(dir, ec);
-  return WideToUtf8(dir.wstring());
+  return hkrime::win::ResolveUserDataDir();
 }
 
 std::wstring ResolveWebViewDataDir() {
@@ -387,6 +374,8 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   os << "{\"type\":\"state\",\"page\":" << target_page << ",\"state\":{";
   os << "\"sys_dark\":" << (sys_dark ? "true" : "false") << ",";
   os << "\"user_dir\":" << JsonStr(user_dir) << ",";
+  os << "\"is_custom_user_dir\":"
+     << (user_dir != hkrime::win::DefaultUserDataDir() ? "true" : "false") << ",";
   os << "\"model_count\":" << model_count << ",";
   os << "\"models_list\":[";
   for (size_t i = 0; i < models_list.size(); ++i) {
@@ -404,12 +393,15 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   os << "\"kaomoji\":" << (cfg.kaomoji ? "true" : "false") << ",";
   os << "\"custom_phrase\":" << (cfg.custom_phrase ? "true" : "false") << ",";
   os << "\"english_mix\":" << (cfg.english_mix ? "true" : "false") << ",";
+  os << "\"quick_menu\":" << (cfg.quick_menu ? "true" : "false") << ",";
   os << "\"grammar\":" << (cfg.grammar ? "true" : "false") << ",";
   os << "\"neural_lm\":" << (cfg.neural_lm ? "true" : "false") << ",";
   os << "\"fuzzy_mn\":" << (cfg.fuzzy_mn ? "true" : "false") << ",";
   os << "\"fuzzy_pt\":" << (cfg.fuzzy_pt ? "true" : "false") << ",";
   os << "\"fuzzy_nng\":" << (cfg.fuzzy_nng ? "true" : "false") << ",";
   os << "\"typo_corrections\":" << (cfg.typo_corrections ? "true" : "false") << ",";
+  os << "\"sync_dir\":" << JsonStr(cfg.sync_dir) << ",";
+  os << "\"device_id\":" << JsonStr(cfg.device_id) << ",";
   os << "\"color_scheme\":" << JsonStr(cfg.color_scheme) << ",";
   os << "\"color_mode\":" << JsonStr(cfg.color_mode) << ",";
   os << "\"horizontal\":" << (cfg.horizontal ? "true" : "false") << ",";
@@ -554,12 +546,19 @@ void ApplyConfigFromJson(const std::string& user_dir, const JVal& jc) {
   rd_bool("kaomoji", &cfg.kaomoji);
   rd_bool("custom_phrase", &cfg.custom_phrase);
   rd_bool("english_mix", &cfg.english_mix);
+  rd_bool("quick_menu", &cfg.quick_menu);
   rd_bool("grammar", &cfg.grammar);
   rd_bool("neural_lm", &cfg.neural_lm);
   rd_bool("fuzzy_mn", &cfg.fuzzy_mn);
   rd_bool("fuzzy_pt", &cfg.fuzzy_pt);
   rd_bool("fuzzy_nng", &cfg.fuzzy_nng);
   rd_bool("typo_corrections", &cfg.typo_corrections);
+  if (const auto* sv = jc.Find("sync_dir"); sv && sv->kind == JVal::kStr) {
+    cfg.sync_dir = sv->str;
+  }
+  if (const auto* dv = jc.Find("device_id"); dv && dv->kind == JVal::kStr) {
+    cfg.device_id = dv->str;
+  }
   rd_bool("horizontal", &cfg.horizontal);
   rd_bool("inline_preedit", &cfg.inline_preedit);
   rd_str("color_scheme", &cfg.color_scheme);
@@ -709,6 +708,118 @@ struct AppState {
     }
     if (a == "openDir") {
       ::ShellExecuteW(hwnd, L"open", Utf8ToWide(user_dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      return;
+    }
+    if (a == "openUrl") {
+      if (const auto* uv = root.Find("url"); uv && uv->kind == JVal::kStr &&
+          uv->str.rfind("https://", 0) == 0) {
+        ::ShellExecuteW(hwnd, L"open", Utf8ToWide(uv->str).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      }
+      return;
+    }
+    if (a == "chooseUserDir" || a == "resetUserDir") {
+      std::string target;
+      bool is_reset = (a == "resetUserDir");
+      if (!is_reset) {
+        IFileOpenDialog* dlg = nullptr;
+        if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                         IID_PPV_ARGS(&dlg))) && dlg) {
+          DWORD opts = 0;
+          if (SUCCEEDED(dlg->GetOptions(&opts))) {
+            dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+          }
+          dlg->SetTitle(L"选择 HKRIME 用户配置目录");
+          if (SUCCEEDED(dlg->Show(hwnd))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+              PWSTR psz = nullptr;
+              if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                target = WideToUtf8(psz);
+                ::CoTaskMemFree(psz);
+              }
+              item->Release();
+            }
+          }
+          dlg->Release();
+        }
+        if (target.empty()) return;
+      } else {
+        target = hkrime::win::DefaultUserDataDir();
+      }
+      if (target != user_dir) {
+        std::error_code ec;
+        const std::filesystem::path old_p(Utf8ToWide(user_dir));
+        const std::filesystem::path new_p(Utf8ToWide(target));
+        std::filesystem::create_directories(new_p, ec);
+        if (!std::filesystem::exists(new_p / L"schemas", ec)) {
+          for (const wchar_t* item : {L"schemas", L"dicts", L"conv", L"assoc", L"models",
+                                      L"userdb", L"themes", L"config.toml", L"state.toml",
+                                      L"scoring_profile.toml"}) {
+            const auto src = old_p / item;
+            const auto dst = new_p / item;
+            if (!std::filesystem::exists(src, ec) || std::filesystem::exists(dst, ec)) continue;
+            std::filesystem::copy(src, dst,
+                                  std::filesystem::copy_options::recursive |
+                                      std::filesystem::copy_options::skip_existing,
+                                  ec);
+          }
+        }
+        const bool to_default = is_reset || (target == hkrime::win::DefaultUserDataDir());
+        if (hkrime::win::SetCustomUserDataDir(to_default ? "" : target)) {
+          user_dir = target;
+          PostJson(BuildStateJson(user_dir, -1));
+          PostToast(L"已更新配置目录，重启 HKRIME 后台服务后生效");
+        } else {
+          PostToast(L"写入配置目录失败");
+        }
+      }
+      return;
+    }
+    if (a == "chooseSyncDir") {
+      IFileOpenDialog* dlg = nullptr;
+      if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&dlg))) && dlg) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dlg->GetOptions(&opts))) {
+          dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        dlg->SetTitle(L"选择跨设备同步目录");
+        if (SUCCEEDED(dlg->Show(hwnd))) {
+          IShellItem* item = nullptr;
+          if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+            PWSTR psz = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+              auto cfg = hkrime::win::LoadAppConfig(user_dir, nullptr);
+              cfg.sync_dir = WideToUtf8(psz);
+              if (cfg.device_id.empty()) {
+                char comp[128] = {};
+                DWORD sz = sizeof(comp);
+                cfg.device_id = ::GetComputerNameA(comp, &sz)
+                    ? (std::string("win-") + comp) : "win";
+              }
+              hkrime::win::SaveAppConfig(user_dir, cfg);
+              SendServerIpc(hkrime::win::OpCode::kReloadConfig);
+              ::CoTaskMemFree(psz);
+              PostJson(BuildStateJson(user_dir, -1));
+              PostToast(L"已更新同步目录");
+            }
+            item->Release();
+          }
+        }
+        dlg->Release();
+      }
+      return;
+    }
+    if (a == "syncNow") {
+      const auto cfg = hkrime::win::LoadAppConfig(user_dir, nullptr);
+      if (cfg.sync_dir.empty()) {
+        PostToast(L"请先选择同步目录");
+        return;
+      }
+      std::thread([this]() {
+        const bool ok = SendServerIpc(hkrime::win::OpCode::kSyncNow);
+        PostToast(ok ? L"跨设备词库同步完成" : L"同步失败，请检查 HKRIME 后台服务与目录权限");
+      }).detach();
       return;
     }
     if (a == "openThemesDir") {
@@ -921,7 +1032,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
     const std::wstring cmd(cmdline);
     const size_t p = cmd.find(L"--page");
     if (p != std::wstring::npos) {
-      initial_page = std::clamp(::_wtoi(cmd.c_str() + p + 6), 0, 4);
+      initial_page = std::clamp(::_wtoi(cmd.c_str() + p + 6), 0, 5);
     } else if (cmd.find(L"--onboarding") != std::wstring::npos) {
       initial_page = 4;
     }

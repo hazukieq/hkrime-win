@@ -30,6 +30,7 @@ enum class OpCode : uint16_t {
   kSetAsciiMode = 10, // arg0: 0=Chinese, 1=ASCII
   kPollPendingPanel = 11,  // drains the queued handwriting commit (server -> TSF push)
   kReloadConfig = 12,      // reloads config.toml + state.toml in O(1) without deploy
+  kSyncNow = 13,           // runs hk_engine_sync_dir (or flush if sync_dir is empty)
 };
 
 enum class PanelKind : uint32_t {
