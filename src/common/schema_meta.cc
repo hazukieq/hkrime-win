@@ -122,6 +122,9 @@ SchemaMeta LoadSchemaMeta(const std::string& schema_path) {
 
   if (const toml::table* ph = doc["phonology"].as_table()) {
     meta.has_phonology = true;
+    if (auto* tarr = (*ph)["tones"].as_array(); tarr && !tarr->empty()) {
+      meta.has_tones = true;
+    }
     auto read_arr = [&](const char* key, std::vector<std::wstring>& out) {
       if (auto* arr = (*ph)[key].as_array()) {
         for (const auto& item : *arr) {

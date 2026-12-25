@@ -393,6 +393,9 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   os << "\"kaomoji\":" << (cfg.kaomoji ? "true" : "false") << ",";
   os << "\"custom_phrase\":" << (cfg.custom_phrase ? "true" : "false") << ",";
   os << "\"english_mix\":" << (cfg.english_mix ? "true" : "false") << ",";
+  os << "\"show_tone\":" << (cfg.show_tone ? "true" : "false") << ",";
+  os << "\"tone_display_mode\":" << JsonStr(cfg.tone_display_mode) << ",";
+  os << "\"tone_trigger\":" << JsonStr(cfg.tone_trigger) << ",";
   os << "\"quick_menu\":" << (cfg.quick_menu ? "true" : "false") << ",";
   os << "\"grammar\":" << (cfg.grammar ? "true" : "false") << ",";
   os << "\"neural_lm\":" << (cfg.neural_lm ? "true" : "false") << ",";
@@ -433,7 +436,18 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     kv_bool("completion", sp.completion);
     if (sp.max_code_length.has_value()) {
       if (!first_k) os << ",";
+      first_k = false;
       os << "\"max_code_length\":" << *sp.max_code_length;
+    }
+    if (sp.tone_display_mode.has_value()) {
+      if (!first_k) os << ",";
+      first_k = false;
+      os << "\"tone_display_mode\":" << JsonStr(*sp.tone_display_mode);
+    }
+    if (sp.tone_trigger.has_value()) {
+      if (!first_k) os << ",";
+      first_k = false;
+      os << "\"tone_trigger\":" << JsonStr(*sp.tone_trigger);
     }
     os << "}";
   }
@@ -480,6 +494,7 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     os << "\"script\":" << JsonStrW(s.meta.script) << ",";
     os << "\"support_note\":" << JsonStrW(s.meta.support_note) << ",";
     os << "\"has_table\":" << (s.meta.has_table ? "true" : "false") << ",";
+    os << "\"has_tones\":" << (s.meta.has_tones ? "true" : "false") << ",";
     os << "\"table_auto_select\":" << (s.meta.table_auto_select ? "true" : "false") << ",";
     os << "\"table_completion\":" << (s.meta.table_completion ? "true" : "false") << ",";
     os << "\"table_max_code_length\":" << s.meta.table_max_code_length << ",";
@@ -546,6 +561,9 @@ void ApplyConfigFromJson(const std::string& user_dir, const JVal& jc) {
   rd_bool("kaomoji", &cfg.kaomoji);
   rd_bool("custom_phrase", &cfg.custom_phrase);
   rd_bool("english_mix", &cfg.english_mix);
+  rd_bool("show_tone", &cfg.show_tone);
+  rd_str("tone_display_mode", &cfg.tone_display_mode);
+  rd_str("tone_trigger", &cfg.tone_trigger);
   rd_bool("quick_menu", &cfg.quick_menu);
   rd_bool("grammar", &cfg.grammar);
   rd_bool("neural_lm", &cfg.neural_lm);
@@ -585,6 +603,12 @@ void ApplyConfigFromJson(const std::string& user_dir, const JVal& jc) {
       if (const auto* v = obj.Find("completion"); v && v->kind == JVal::kBool) sp.completion = v->b;
       if (const auto* v = obj.Find("max_code_length"); v && v->kind == JVal::kNum) {
         sp.max_code_length = static_cast<int>(v->num);
+      }
+      if (const auto* v = obj.Find("tone_display_mode"); v && v->kind == JVal::kStr) {
+        sp.tone_display_mode = v->str;
+      }
+      if (const auto* v = obj.Find("tone_trigger"); v && v->kind == JVal::kStr) {
+        sp.tone_trigger = v->str;
       }
       cfg.schemas[sid] = sp;
     }

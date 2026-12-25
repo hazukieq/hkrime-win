@@ -851,6 +851,8 @@ function renderSchemaDetail() {
   const [ch, col] = badgeFor(s.id, s.name);
   const ov = (S.config.schemas && S.config.schemas[s.id]) || {};
   const grammarOn = ov.grammar !== undefined ? ov.grammar : S.config.grammar;
+  const toneMode = ov.tone_display_mode !== undefined ? ov.tone_display_mode : (S.config.tone_display_mode || '');
+  const toneTrig = ov.tone_trigger !== undefined ? ov.tone_trigger : (S.config.tone_trigger || '');
   const autoSel = ov.auto_select !== undefined ? ov.auto_select : s.table_auto_select;
   const compOn = ov.completion !== undefined ? ov.completion : s.table_completion;
   const maxLen = ov.max_code_length !== undefined ? ov.max_code_length : s.table_max_code_length;
@@ -932,6 +934,29 @@ function renderSchemaDetail() {
       <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','grammar',${!grammarOn})">
         <div class="row-body"><div class="row-title">整句语法模型</div><div class="row-desc">使用跨词语法优化整句候选</div></div>
         <div class="switch ${grammarOn ? 'on' : ''}"></div>
+      </div>
+    </div>` : ''}
+
+    ${s.has_tones && !unsup ? `
+    <div class="group-hd"><div class="group-title">声调输入</div></div>
+    <div class="card">
+      <div class="row">
+        <div class="row-body"><div class="row-title">声调显示</div><div class="row-desc">受「外观 → 候选拼音提示」总开关控制，关闭提示时仅预编辑显示声调</div></div>
+        <div class="script-picker">
+          <button class="${!toneMode ? 'active' : ''}" onclick="saveSchemaOverride('${esc(s.id)}','tone_display_mode','')">跟随方案</button>
+          <button class="${toneMode === 'vowel' ? 'active' : ''}" onclick="saveSchemaOverride('${esc(s.id)}','tone_display_mode','vowel')">元音标调</button>
+          <button class="${toneMode === 'suffix' ? 'active' : ''}" onclick="saveSchemaOverride('${esc(s.id)}','tone_display_mode','suffix')">上标</button>
+          <button class="${toneMode === 'off' ? 'active' : ''}" onclick="saveSchemaOverride('${esc(s.id)}','tone_display_mode','off')">关闭</button>
+        </div>
+      </div>
+      <div class="row">
+        <div class="row-body"><div class="row-title">声调引导键</div><div class="row-desc">音节后按引导键再按调号筛选，连按两次输出符号</div></div>
+        <div class="script-picker">
+          <button class="${!toneTrig ? 'active' : ''}" onclick="saveSchemaOverride('${esc(s.id)}','tone_trigger','')">默认 ;</button>
+          <button class="${toneTrig === 'tab' ? 'active' : ''}" onclick="saveSchemaOverride('${esc(s.id)}','tone_trigger','tab')">Tab</button>
+          <button class="${toneTrig === '\\\\' ? 'active' : ''}" onclick="saveSchemaOverride('${esc(s.id)}','tone_trigger','\\\\')">\\</button>
+          <button class="${toneTrig === '/' ? 'active' : ''}" onclick="saveSchemaOverride('${esc(s.id)}','tone_trigger','/')">/</button>
+        </div>
       </div>
     </div>` : ''}
 

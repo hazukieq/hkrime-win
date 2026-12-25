@@ -35,6 +35,7 @@ struct SchemaMeta {
   std::vector<std::wstring> double_pinyin_initials;
 
   bool has_phonology = false;
+  bool has_tones = false;
   std::vector<std::wstring> phonology_multigraph_initials;
   std::vector<std::wstring> phonology_codas;
   std::vector<std::wstring> phonology_suffix_only;

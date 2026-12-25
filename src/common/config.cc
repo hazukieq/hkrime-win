@@ -679,8 +679,11 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
         }
         if (auto v = (*sec)["auto_select"].value<bool>()) sp.auto_select = *v;
         if (auto v = (*sec)["completion"].value<bool>()) sp.completion = *v;
+        if (auto v = (*sec)["tone_display_mode"].value<std::string>()) sp.tone_display_mode = *v;
+        if (auto v = (*sec)["tone_trigger"].value<std::string>()) sp.tone_trigger = *v;
         if (sp.grammar.has_value() || sp.max_code_length.has_value() ||
-            sp.auto_select.has_value() || sp.completion.has_value()) {
+            sp.auto_select.has_value() || sp.completion.has_value() ||
+            sp.tone_display_mode.has_value() || sp.tone_trigger.has_value()) {
           cfg.schemas[std::string(key.str())] = sp;
         }
       }
@@ -696,6 +699,9 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
     if (auto v = (*inp)["kaomoji"].value<bool>()) cfg.kaomoji = *v;
     if (auto v = (*inp)["custom_phrase"].value<bool>()) cfg.custom_phrase = *v;
     if (auto v = (*inp)["english_mix"].value<bool>()) cfg.english_mix = *v;
+    if (auto v = (*inp)["show_tone"].value<bool>()) cfg.show_tone = *v;
+    if (auto v = (*inp)["tone_display_mode"].value<std::string>()) cfg.tone_display_mode = *v;
+    if (auto v = (*inp)["tone_trigger"].value<std::string>()) cfg.tone_trigger = *v;
     if (auto v = (*inp)["quick_menu"].value<bool>()) cfg.quick_menu = *v;
     if (auto v = (*inp)["grammar"].value<bool>()) cfg.grammar = *v;
     if (auto v = (*inp)["neural_lm"].value<bool>()) cfg.neural_lm = *v;
@@ -735,6 +741,13 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
   os << "kaomoji = " << (cfg.kaomoji ? "true" : "false") << "\n";
   os << "custom_phrase = " << (cfg.custom_phrase ? "true" : "false") << "\n";
   os << "english_mix = " << (cfg.english_mix ? "true" : "false") << "\n";
+  os << "show_tone = " << (cfg.show_tone ? "true" : "false") << "\n";
+  if (!cfg.tone_display_mode.empty()) {
+    os << "tone_display_mode = \"" << EscapeToml(cfg.tone_display_mode) << "\"\n";
+  }
+  if (!cfg.tone_trigger.empty()) {
+    os << "tone_trigger = \"" << EscapeToml(cfg.tone_trigger) << "\"\n";
+  }
   os << "quick_menu = " << (cfg.quick_menu ? "true" : "false") << "\n";
   os << "grammar = " << (cfg.grammar ? "true" : "false") << "\n";
   os << "neural_lm = " << (cfg.neural_lm ? "true" : "false") << "\n";
@@ -760,7 +773,8 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
 
   for (const auto& [id, sp] : cfg.schemas) {
     if (!sp.grammar.has_value() && !sp.max_code_length.has_value() &&
-        !sp.auto_select.has_value() && !sp.completion.has_value()) {
+        !sp.auto_select.has_value() && !sp.completion.has_value() &&
+        !sp.tone_display_mode.has_value() && !sp.tone_trigger.has_value()) {
       continue;
     }
     os << "\n[schemas.overrides.\"" << EscapeToml(id) << "\"]\n";
@@ -775,6 +789,12 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
     }
     if (sp.completion.has_value()) {
       os << "completion = " << (*sp.completion ? "true" : "false") << "\n";
+    }
+    if (sp.tone_display_mode.has_value()) {
+      os << "tone_display_mode = \"" << EscapeToml(*sp.tone_display_mode) << "\"\n";
+    }
+    if (sp.tone_trigger.has_value()) {
+      os << "tone_trigger = \"" << EscapeToml(*sp.tone_trigger) << "\"\n";
     }
   }
 
@@ -833,13 +853,18 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
   const uint32_t mask = HK_FLAG_GRAMMAR | HK_FLAG_NEURAL_LM | HK_FLAG_NEURAL_MANDARIN |
                         HK_FLAG_NEURAL_LEARNING | HK_FLAG_PERSONAL_CORPUS |
                         HK_FLAG_TRADITIONAL | HK_FLAG_EMOJI | HK_FLAG_KAOMOJI |
-                        HK_FLAG_CUSTOM_PHRASE | HK_FLAG_ENGLISH_MIX | HK_FLAG_PRIVATE_MODE;
+                        HK_FLAG_CUSTOM_PHRASE | HK_FLAG_ENGLISH_MIX | HK_FLAG_SHOW_TONE |
+                        HK_FLAG_PRIVATE_MODE;
   uint32_t flags = 0;
   if (cfg.traditional) flags |= HK_FLAG_TRADITIONAL;
   if (cfg.emoji) flags |= HK_FLAG_EMOJI;
   if (cfg.kaomoji) flags |= HK_FLAG_KAOMOJI;
   if (cfg.custom_phrase) flags |= HK_FLAG_CUSTOM_PHRASE;
   if (cfg.english_mix) flags |= HK_FLAG_ENGLISH_MIX;
+  const std::string tone_mode = sp.tone_display_mode.value_or(cfg.tone_display_mode);
+  const std::string tone_trig = sp.tone_trigger.value_or(cfg.tone_trigger);
+  const bool show_tone = (tone_mode != "off") && cfg.show_tone;
+  if (show_tone) flags |= HK_FLAG_SHOW_TONE;
   if (private_mode) flags |= HK_FLAG_PRIVATE_MODE;
   if (sentence) {
     if (grammar) flags |= HK_FLAG_GRAMMAR;
@@ -848,6 +873,14 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
     }
   }
   hk_session_set_flags(session, mask, flags);
+  hk_session_set_tone_display_mode(session, tone_mode.c_str());
+  char trig_ch = '\0';
+  if (tone_trig == "tab" || tone_trig == "Tab") {
+    trig_ch = '\t';
+  } else if (tone_trig.size() == 1) {
+    trig_ch = tone_trig[0];
+  }
+  hk_session_set_tone_trigger(session, trig_ch);
 
   if (sentence) {
     std::string fuzzy;

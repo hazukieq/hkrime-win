@@ -1048,13 +1048,14 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             const auto slice = hkrime::win::policy::SlicePage(
                 total_cands, page_size, st.page, st.cursor_in_page, st.last_has_more);
 
+            const bool awaiting_tone = hk_session_is_awaiting_tone(st.sess);
             const bool is_delete_candidate = composing && kv == 0xFFFFu && (mods & 0x5u);
-            const bool is_digit = composing && kv >= '1' && kv <= '9' && mods == 0;
-            const bool is_space = composing && kv == ' ';
-            const bool next_page = composing &&
+            const bool is_digit = composing && !awaiting_tone && kv >= '1' && kv <= '9' && mods == 0;
+            const bool is_space = composing && !awaiting_tone && kv == ' ';
+            const bool next_page = composing && !awaiting_tone &&
                                    (kv == '=' || kv == ']' || kv == 0xFF56u ||
                                     (is_horiz ? kv == 0xFF54u : kv == 0xFF53u));
-            const bool prev_page = composing &&
+            const bool prev_page = composing && !awaiting_tone &&
                                    (kv == '-' || kv == '[' || kv == 0xFF55u ||
                                     (is_horiz ? kv == 0xFF52u : kv == 0xFF51u));
             const bool next_cand = composing &&
