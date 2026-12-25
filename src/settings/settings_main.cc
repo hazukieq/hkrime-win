@@ -523,8 +523,8 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   // Onboarding
   os << "\"onboarding\":{\"schemas_ok\":" << (schemas_ok ? "true" : "false")
      << ",\"tsf_ok\":" << (tsf_ok ? "true" : "false") << ",\"models\":[";
-  const int model_count = static_cast<int>(std::size(hkrime::win::kPublicModels));
-  for (int i = 0; i < model_count; ++i) {
+  const int public_model_count = static_cast<int>(std::size(hkrime::win::kPublicModels));
+  for (int i = 0; i < public_model_count; ++i) {
     if (i) os << ",";
     const auto& spec = hkrime::win::kPublicModels[i];
     const auto mp = models_dir / spec.filename;
