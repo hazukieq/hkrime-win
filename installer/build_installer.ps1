@@ -1,11 +1,17 @@
 param(
     [string]$BuildDir = "..\build",
-    [string]$DataDir = "$env:APPDATA\hkrime",
-    [string]$Version = "1.6.0"
+    [string]$DataDir = "..\..\hkrime-builtin-schemas",
+    [string]$Version = "1.6.1"
 )
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not [System.IO.Path]::IsPathRooted($DataDir)) {
+    $DataDir = (Resolve-Path (Join-Path $ScriptDir $DataDir)).Path
+}
+if (-not (Test-Path (Join-Path $DataDir "schemas\hakka.toml"))) {
+    throw "Missing fixed hkrime-builtin-schemas directory at: $DataDir (never bundle from %APPDATA%\hkrime)"
+}
 $BuildPath = (Resolve-Path (Join-Path $ScriptDir $BuildDir)).Path
 if (-not (Test-Path (Join-Path $BuildPath "HkrimeServer.exe")) -and
     (Test-Path (Join-Path $BuildPath "Release\HkrimeServer.exe"))) {
