@@ -49,6 +49,8 @@ constexpr UINT kWmScheduleCommitFallback = WM_APP + 123;
 constexpr UINT kWmOpenOnboarding = WM_APP + 124;
 constexpr UINT_PTR kTimerCommitFallback = 2;
 constexpr UINT kCommitFallbackDelayMs = 80;
+constexpr UINT_PTR kTimerTrayRetry = 3;
+constexpr UINT kTrayRetryDelayMs = 1500;
 
 enum class MenuTab : int {
   kSchema = 0,
@@ -1226,15 +1228,51 @@ void PipeServerThread(ServerState* st) {
 }
 
 struct HostContext {
+  HINSTANCE hinst = nullptr;
   ServerState* st = nullptr;
   hkrime::win::HandwritingWindow* handwriting = nullptr;
   hkrime::win::ToolPanelWindow* symbols_window = nullptr;
   hkrime::win::ToolPanelWindow* clipboard_window = nullptr;
   HWND last_non_hkrime_fg = nullptr;
   NOTIFYICONDATAW nid{};
+  UINT wm_taskbar_created = 0;
   bool tray_added = false;
   std::vector<std::string> tray_schema_ids;
 };
+
+bool EnsureTrayIcon(HostContext* ctx, HWND hwnd) {
+  if (!ctx || !hwnd) return false;
+  if (!ctx->nid.hIcon) {
+    const int cx = ::GetSystemMetrics(SM_CXSMICON);
+    const int cy = ::GetSystemMetrics(SM_CYSMICON);
+    ctx->nid.hIcon = static_cast<HICON>(::LoadImageW(
+        ctx->hinst, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, LR_SHARED));
+    if (!ctx->nid.hIcon) {
+      ctx->nid.hIcon = ::LoadIconW(ctx->hinst, MAKEINTRESOURCEW(1));
+    }
+  }
+  ctx->nid.cbSize = sizeof(ctx->nid);
+  ctx->nid.hWnd = hwnd;
+  ctx->nid.uID = kTrayIconId;
+  ctx->nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  ctx->nid.uCallbackMessage = hkrime::win::kWmTrayIcon;
+  ::wcsncpy_s(ctx->nid.szTip, L"HKRIME 客语输入法（点击打开设置）", _TRUNCATE);
+
+  if (ctx->tray_added && ::Shell_NotifyIconW(NIM_MODIFY, &ctx->nid) != FALSE) {
+    ::KillTimer(hwnd, kTimerTrayRetry);
+    return true;
+  }
+  // Clear any stale slot left behind by an abrupt restart before adding.
+  ::Shell_NotifyIconW(NIM_DELETE, &ctx->nid);
+  if (::Shell_NotifyIconW(NIM_ADD, &ctx->nid) != FALSE) {
+    ctx->tray_added = true;
+    ::KillTimer(hwnd, kTimerTrayRetry);
+    return true;
+  }
+  ctx->tray_added = false;
+  ::SetTimer(hwnd, kTimerTrayRetry, kTrayRetryDelayMs, nullptr);
+  return false;
+}
 
 void ShowToolWindow(HostContext* ctx, hkrime::win::PanelKind kind, bool toggle = false) {
   if (!ctx || !ctx->st) return;
@@ -1327,6 +1365,12 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   }
   if (!ctx) return ::DefWindowProcW(hwnd, msg, wp, lp);
 
+  if (ctx->wm_taskbar_created != 0 && msg == ctx->wm_taskbar_created) {
+    ctx->tray_added = false;
+    EnsureTrayIcon(ctx, hwnd);
+    return 0;
+  }
+
   switch (msg) {
     case WM_CLIPBOARDUPDATE: {
       if (::OpenClipboard(hwnd)) {
@@ -1365,6 +1409,10 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       ::SetTimer(hwnd, kTimerCommitFallback, kCommitFallbackDelayMs, nullptr);
       return 0;
     case WM_TIMER:
+      if (wp == kTimerTrayRetry) {
+        EnsureTrayIcon(ctx, hwnd);
+        return 0;
+      }
       if (wp == kTimerCommitFallback) {
         ::KillTimer(hwnd, kTimerCommitFallback);
         const HWND fg = ::GetForegroundWindow();
@@ -1632,10 +1680,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   }
 
   HostContext host_ctx;
+  host_ctx.hinst = hinst;
   host_ctx.st = &st;
   host_ctx.handwriting = &hw_win;
   host_ctx.symbols_window = &symbols_win;
   host_ctx.clipboard_window = &clipboard_win;
+  host_ctx.wm_taskbar_created = ::RegisterWindowMessageW(L"TaskbarCreated");
 
   WNDCLASSEXW hwc{};
   hwc.cbSize = sizeof(hwc);
@@ -1650,14 +1700,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
 
   if (host_hwnd) {
     ::AddClipboardFormatListener(host_hwnd);
-    host_ctx.nid.cbSize = sizeof(host_ctx.nid);
-    host_ctx.nid.hWnd = host_hwnd;
-    host_ctx.nid.uID = kTrayIconId;
-    host_ctx.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    host_ctx.nid.uCallbackMessage = hkrime::win::kWmTrayIcon;
-    host_ctx.nid.hIcon = ::LoadIconW(hinst, MAKEINTRESOURCEW(1));
-    ::wcsncpy_s(host_ctx.nid.szTip, L"HKRIME 客语输入法（点击打开设置）", _TRUNCATE);
-    host_ctx.tray_added = (::Shell_NotifyIconW(NIM_ADD, &host_ctx.nid) != FALSE);
+    if (host_ctx.wm_taskbar_created != 0) {
+      ::ChangeWindowMessageFilterEx(host_hwnd, host_ctx.wm_taskbar_created, MSGFLT_ALLOW, nullptr);
+    }
+    EnsureTrayIcon(&host_ctx, host_hwnd);
     if (want_onboarding || (!want_settings && first_run_needed)) {
       std::error_code ec;
       const std::filesystem::path onboarded_flag =
