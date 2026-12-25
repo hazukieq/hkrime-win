@@ -13,22 +13,22 @@
 
 ---
 
-**hkrime-win** 是 [hkrime](https://github.com/hazukieq/hkrime) 的官方 Windows 10/11（TSF）桌面端适配，采用薄 TSF COM DLL + 独立后台服务 `HkrimeServer.exe` 架构，内置零依赖 C++17 核心引擎 [hkrime-core](https://github.com/hazukieq/hkrime-core)，支持高峰客语、雾凇拼音、小鹤双拼、五笔、笔画等 `.toml` / `.tsv` 方案，附带 Direct2D 设置窗口、手写面板、符号表情面板与剪切板历史。
+**hkrime-win** 是 [hkrime](https://github.com/hazukieq/hkrime) 的官方 Windows 10/11（TSF）桌面端适配，采用薄 TSF COM DLL + 独立后台服务 `HkrimeServer.exe` 架构，内置零依赖 C++17 核心引擎 [hkrime-core](https://github.com/hazukieq/hkrime-core)，统一打包 [hkrime-builtin-schemas](https://github.com/hazukieq/hkrime-builtin-schemas) 全部 8 套公开方案（遵循 hkrime 方案规范 `.toml` / `.tsv` 与多方案共用词库），附带 WebView2 设置面板（含关于/内置 Wiki、自定义配置目录与跨设备无损同步）、Direct2D 候选窗与手写/符号/剪切板面板。
 
 ## 快速安装（Windows 10/11 x64）
 
 1. 从 [GitHub Releases](https://github.com/hazukieq/hkrime-win/releases) 下载最新安装包 `HkrimeSetup-*-x64.exe` 并双击安装。
 2. 安装向导会自动完成 UWP 沙盒权限配置、TSF 服务注册与系统输入法添加，结束后自动打开 **首次配置引导**。
-3. 在引导页按需下载公开文法模型（`hakka.klm` / `zh-hans.klm`），按 `Win + Space` 切换至 **HKRIME 客语输入法** 即可开始输入。
+3. 在引导页按需从 [hkrime-model](https://github.com/hazukieq/hkrime-model) 下载公开离线模型（`hakka.klm` / `zh-hans.klm` / `zh-hans_tlm.bin` / `hkhw.bin`，SHA-256 校验），按 `Win + Space` 切换至 **HKRIME 客语输入法** 即可开始输入。
 
-> 用户数据与配置位于 `%APPDATA%\hkrime\`（统一 `config.toml` / `state.toml` / `themes/*.json`）。
+> 用户数据与配置默认位于 `%APPDATA%\hkrime\`（统一 `config.toml` / `state.toml` / `themes/*.json`），支持在「常规 → 目录与跨设备同步」中更换配置目录或绑定共享同步文件夹，也可通过托盘右键快捷切换方案与触发同步。
 
 ## 常用快捷键
 
 | 快捷键 | 功能 |
 |---|---|
 | `Shift` | 切换中 / 英文模式 |
-| `Ctrl + Shift + ?` | 打开快捷设置菜单 |
+| `Ctrl + Shift + /` · `F4` | 打开快捷设置菜单（可在「常规」中关闭） |
 | `Ctrl + Shift + ,` | 符号与表情面板 |
 | `Ctrl + Shift + .` | 剪切板历史面板 |
 | `Ctrl + Shift + ;` | 离线手写输入面板 |
@@ -42,8 +42,11 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DHKRIME_CORE_DIR=C:\dev\hkrime-core
 cmake --build build
 
-# 打包 Windows 安装程序（输出至 installer\dist\）
+# 打包 Windows 安装程序（默认从 ..\hkrime-builtin-schemas 打包，输出至 installer\dist\）
 powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
+
+# 运行设置前端 UI 与 C++ 桥接契约测试（跨平台 Node + Headless Chrome）
+node scripts/test_settings_ui.mjs
 ```
 
 ## 答疑解惑
@@ -58,8 +61,9 @@ powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
 
 ## 生态与许可
 
-- **Android 端**：[hkrime](https://github.com/hazukieq/hkrime)
+- **Android 端**：[hkrime](https://github.com/hazukieq/hkrime) · **用户 Wiki**：[Hkrime Wiki](https://github.com/hazukieq/Hkrime/wiki)
 - **核心引擎**：[hkrime-core](https://github.com/hazukieq/hkrime-core)
 - **Linux 桌面端**：[hkrime-ibus](https://github.com/hazukieq/hkrime-ibus)
+- **公开资源**：[hkrime-builtin-schemas](https://github.com/hazukieq/hkrime-builtin-schemas)（8 套方案） · [hkrime-model](https://github.com/hazukieq/hkrime-model)（公开模型）
 - **方言资料**：[Yulin-gaofeng-hakka](https://github.com/hazukieq/Yulin-gaofeng-hakka)
 - **开源协议**：[GPLv3-or-later](LICENSE)
