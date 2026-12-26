@@ -27,15 +27,32 @@ class PipeClient {
   bool EnsureConnected() {
     if (pipe_ != INVALID_HANDLE_VALUE) return true;
     const std::wstring name = BuildPipeName();
-    pipe_ = ::CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                          OPEN_EXISTING, 0, nullptr);
-    if (pipe_ == INVALID_HANDLE_VALUE) {
-      TryLaunchServer();
-      for (int i = 0; i < 10 && pipe_ == INVALID_HANDLE_VALUE; ++i) {
-        ::Sleep(40);
-        pipe_ = ::CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                              OPEN_EXISTING, 0, nullptr);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      pipe_ = ::CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                            OPEN_EXISTING, 0, nullptr);
+      if (pipe_ != INVALID_HANDLE_VALUE) return true;
+      const DWORD err = ::GetLastError();
+      if (err == ERROR_PIPE_BUSY) {
+        ::WaitNamedPipeW(name.c_str(), 150);
+        continue;
       }
+      if (err == ERROR_FILE_NOT_FOUND) {
+        const ULONGLONG now = ::GetTickCount64();
+        if (last_launch_ms_ == 0 || now - last_launch_ms_ >= 3000) {
+          last_launch_ms_ = now;
+          TryLaunchServer();
+        }
+        for (int i = 0; i < 8 && pipe_ == INVALID_HANDLE_VALUE; ++i) {
+          ::Sleep(40);
+          pipe_ = ::CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                OPEN_EXISTING, 0, nullptr);
+          if (pipe_ == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_PIPE_BUSY) {
+            ::WaitNamedPipeW(name.c_str(), 100);
+          }
+        }
+        return pipe_ != INVALID_HANDLE_VALUE;
+      }
+      break;
     }
     return pipe_ != INVALID_HANDLE_VALUE;
   }
@@ -51,6 +68,7 @@ class PipeClient {
                 uint32_t arg2 = 0, uint32_t arg3 = 0,
                 const std::string& payload = {}) {
     IpcReply out;
+    const bool had_pipe = (pipe_ != INVALID_HANDLE_VALUE);
     if (!EnsureConnected()) return out;
 
     RequestHeader req{};
@@ -65,7 +83,15 @@ class PipeClient {
     if (!WriteExact(&req, sizeof(req)) ||
         (!payload.empty() && !WriteExact(payload.data(), req.payload_bytes))) {
       Disconnect();
-      return out;
+      if (had_pipe && EnsureConnected()) {
+        if (!WriteExact(&req, sizeof(req)) ||
+            (!payload.empty() && !WriteExact(payload.data(), req.payload_bytes))) {
+          Disconnect();
+          return out;
+        }
+      } else {
+        return out;
+      }
     }
 
     ResponseHeader resp{};
@@ -145,6 +171,7 @@ class PipeClient {
 
   HINSTANCE hinst_ = nullptr;
   HANDLE pipe_ = INVALID_HANDLE_VALUE;
+  ULONGLONG last_launch_ms_ = 0;
 };
 
 }  // namespace hkrime::win

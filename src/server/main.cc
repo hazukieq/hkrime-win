@@ -33,6 +33,7 @@ constexpr UINT kTrayIconId = 1;
 constexpr uint32_t kMaxSnapshotCandidates = 64u;
 
 enum TrayMenuId : UINT {
+  kMenuToggleAscii = 2000,
   kMenuOpenSettings = 2001,
   kMenuOpenDir = 2002,
   kMenuDeploy = 2003,
@@ -41,12 +42,15 @@ enum TrayMenuId : UINT {
   kMenuSymbols = 2006,
   kMenuClipboard = 2007,
   kMenuSync = 2008,
+  kMenuUninstall = 2009,
   kMenuSchemaBase = 2100,
 };
 
 constexpr UINT kWmOpenToolPanel = WM_APP + 122;
 constexpr UINT kWmScheduleCommitFallback = WM_APP + 123;
 constexpr UINT kWmOpenOnboarding = WM_APP + 124;
+constexpr UINT kWmUpdateTrayMode = WM_APP + 125;
+constexpr UINT kWmTrayNotify = WM_APP + 126;
 constexpr UINT_PTR kTimerCommitFallback = 2;
 constexpr UINT kCommitFallbackDelayMs = 80;
 constexpr UINT_PTR kTimerTrayRetry = 3;
@@ -201,6 +205,7 @@ struct ServerState {
   hkrime::win::AppConfig cfg;
   bool private_mode = false;
   bool ascii_mode = false;
+  bool client_immersive = false;
 
   uint32_t page = 0;
   uint32_t cursor_in_page = 0;
@@ -237,6 +242,10 @@ struct ServerState {
   HWND ui_hwnd = nullptr;
   HWND host_hwnd = nullptr;
   HINSTANCE hinst = nullptr;
+  std::mutex notify_mu;
+  std::wstring notify_title;
+  std::wstring notify_body;
+  bool notify_is_error = false;
   UINT wm_settings_refresh = 0;
 };
 
@@ -392,13 +401,62 @@ void QueuePendingCommit(ServerState& st, const std::wstring& text) {
   }
 }
 
+std::string SerializeUiSnapshot(const hkrime::win::CandidateUiState& ui) {
+  auto sanitize = [](const std::wstring& ws) -> std::string {
+    std::string s = WideToUtf8(ws);
+    for (char& c : s) {
+      if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    }
+    return s;
+  };
+  std::string out;
+  out.reserve(512);
+  out += (ui.visible ? "1|" : "0|");
+  out += (ui.horizontal ? "1|" : "0|");
+  out += (ui.palette.is_dark ? "1|" : "0|");
+  out += std::to_string(ui.highlighted);
+  out += (ui.mode_toast_ascii ? "|1\n" : "|0\n");
+  out += sanitize(ui.preedit) + "\n";
+  out += sanitize(ui.page_label) + "\n";
+  out += sanitize(ui.mode_toast) + "\n";
+  for (const auto& it : ui.items) {
+    out += sanitize(it.text);
+    if (!it.comment.empty()) {
+      out.push_back('\t');
+      out += sanitize(it.comment);
+    }
+    out.push_back('\n');
+  }
+  return out;
+}
+
+void PostTrayNotification(ServerState& st, const std::wstring& title,
+                          const std::wstring& body, bool is_error = false) {
+  {
+    std::lock_guard<std::mutex> lk(st.notify_mu);
+    st.notify_title = title;
+    st.notify_body = body;
+    st.notify_is_error = is_error;
+  }
+  if (st.host_hwnd) {
+    ::PostMessageW(st.host_hwnd, kWmTrayNotify, 0, 0);
+  }
+}
+
 void PostUiUpdate(ServerState& st, const hkrime::win::CandidateUiState& ui) {
+  const bool immersive = st.client_immersive;
   {
     std::lock_guard<std::mutex> lk(st.ui_mu);
     st.pending_ui = ui;
   }
   if (st.ui_hwnd) {
-    ::PostMessageW(st.ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
+    if (immersive) {
+      // Immersive/AppContainer hosts (e.g. Windows Search SearchApp/SearchHost)
+      // render an in-process popup in their own Z-order band via kGetUiSnapshot.
+      ::ShowWindow(st.ui_hwnd, SW_HIDE);
+    } else {
+      ::PostMessageW(st.ui_hwnd, hkrime::win::kWmUpdateCandidateUi, 0, 0);
+    }
   }
 }
 
@@ -877,8 +935,16 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             dev = ::GetComputerNameA(comp, &sz) ? (std::string("win-") + comp) : "win";
           }
           handled = hk_engine_sync_dir(st.engine, st.cfg.sync_dir.c_str(), dev.c_str());
+          PostTrayNotification(st, L"HKRIME 词库同步",
+                               handled ? L"个人词库与同步目录已合并完成"
+                                       : L"同步失败，请检查同步目录权限",
+                               !handled);
         } else {
           handled = hk_engine_flush(st.engine);
+          PostTrayNotification(st, L"HKRIME 词库同步",
+                               handled ? L"已保存本地用户词库（尚未配置跨设备同步目录）"
+                                       : L"保存本地用户词库失败",
+                               !handled);
         }
       } else if (op == hkrime::win::OpCode::kReloadConfig) {
         const std::string prev_schema = st.cfg.active_schema;
@@ -903,17 +969,28 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         handled = true;
       } else if (op == hkrime::win::OpCode::kDeploy) {
         const bool full = (req.arg0 != 0);
+        PostTrayNotification(st, L"HKRIME 部署", L"正在重新编译词典与方案…");
         if (st.sess) {
           hk_session_destroy(st.sess);
           st.sess = nullptr;
         }
-        hk_engine_deploy(st.engine, full);
+        const bool ok = hk_engine_deploy(st.engine, full);
         st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
         RecreateSessionLocked(st, st.cfg.active_schema);
         NotifySettingsRefresh(st);
-        handled = true;
+        PostTrayNotification(st, L"HKRIME 部署",
+                             ok ? L"方案与词典部署完成" : L"部署失败，请检查方案或词典格式",
+                             !ok);
+        handled = ok;
       } else if (op == hkrime::win::OpCode::kSetAsciiMode) {
         st.ascii_mode = (req.arg0 != 0);
+        if (st.host_hwnd) {
+          ::PostMessageW(st.host_hwnd, kWmUpdateTrayMode, st.ascii_mode ? 1 : 0, 0);
+        }
+        handled = true;
+      } else if (op == hkrime::win::OpCode::kGetUiSnapshot) {
+        std::lock_guard<std::mutex> ulk(st.ui_mu);
+        preedit = SerializeUiSnapshot(st.pending_ui);
         handled = true;
       } else if (op == hkrime::win::OpCode::kUpdateCaret) {
         const LONG cx = static_cast<LONG>(static_cast<int32_t>(req.arg0));
@@ -998,6 +1075,10 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           handled = true;
         } else if (op == hkrime::win::OpCode::kFocusIn) {
           RememberTargetHelperLocked(st, req.client_id, req.arg0);
+          st.client_immersive = (req.arg1 != 0);
+          if (st.host_hwnd) {
+            ::PostMessageW(st.host_hwnd, kWmUpdateTrayMode, st.ascii_mode ? 1 : 0, 0);
+          }
           handled = true;
         } else if (op == hkrime::win::OpCode::kKeyEvent &&
                    st.active_panel != hkrime::win::PanelKind::kNone) {
@@ -1175,12 +1256,14 @@ void HandleClient(HANDLE pipe, ServerState& st) {
 
     const auto op = static_cast<hkrime::win::OpCode>(req.opcode);
     if (op != hkrime::win::OpCode::kPing && op != hkrime::win::OpCode::kUpdateCaret &&
-        op != hkrime::win::OpCode::kSetAsciiMode &&
         op != hkrime::win::OpCode::kPollPendingPanel &&
         op != hkrime::win::OpCode::kReloadConfig &&
         op != hkrime::win::OpCode::kSyncNow &&
-        op != hkrime::win::OpCode::kDeploy) {
-      PostUiUpdate(st, ui);
+        op != hkrime::win::OpCode::kDeploy &&
+        op != hkrime::win::OpCode::kGetUiSnapshot) {
+      if (op != hkrime::win::OpCode::kSetAsciiMode || ui.visible) {
+        PostUiUpdate(st, ui);
+      }
     } else if (op == hkrime::win::OpCode::kReloadConfig && panel_open) {
       PostUiUpdate(st, ui);
     }
@@ -1236,13 +1319,93 @@ struct HostContext {
   hkrime::win::ToolPanelWindow* clipboard_window = nullptr;
   HWND last_non_hkrime_fg = nullptr;
   NOTIFYICONDATAW nid{};
+  HICON icon_zh = nullptr;
+  HICON icon_en = nullptr;
   UINT wm_taskbar_created = 0;
   bool tray_added = false;
   std::vector<std::string> tray_schema_ids;
 };
 
+HICON CreateModeTrayIcon(bool ascii) {
+  const int cx = std::max(16, ::GetSystemMetrics(SM_CXSMICON));
+  const int cy = std::max(16, ::GetSystemMetrics(SM_CYSMICON));
+  BITMAPV5HEADER bi{};
+  bi.bV5Size = sizeof(bi);
+  bi.bV5Width = cx;
+  bi.bV5Height = -cy;
+  bi.bV5Planes = 1;
+  bi.bV5BitCount = 32;
+  bi.bV5Compression = BI_BITFIELDS;
+  bi.bV5RedMask = 0x00FF0000;
+  bi.bV5GreenMask = 0x0000FF00;
+  bi.bV5BlueMask = 0x000000FF;
+  bi.bV5AlphaMask = 0xFF000000;
+
+  void* bits = nullptr;
+  HDC screen = ::GetDC(nullptr);
+  HBITMAP color_bmp = ::CreateDIBSection(screen, reinterpret_cast<BITMAPINFO*>(&bi),
+                                         DIB_RGB_COLORS, &bits, nullptr, 0);
+  HBITMAP mask_bmp = ::CreateBitmap(cx, cy, 1, 1, nullptr);
+  if (!color_bmp || !mask_bmp || !bits) {
+    if (color_bmp) ::DeleteObject(color_bmp);
+    if (mask_bmp) ::DeleteObject(mask_bmp);
+    if (screen) ::ReleaseDC(nullptr, screen);
+    return nullptr;
+  }
+
+  HDC mem = ::CreateCompatibleDC(screen);
+  HGDIOBJ old_bmp = ::SelectObject(mem, color_bmp);
+  const COLORREF bg = ascii ? RGB(95, 99, 104) : RGB(27, 138, 76);
+  HBRUSH br = ::CreateSolidBrush(bg);
+  HPEN pen = ::CreatePen(PS_SOLID, 1, bg);
+  HGDIOBJ old_br = ::SelectObject(mem, br);
+  HGDIOBJ old_pen = ::SelectObject(mem, pen);
+  ::RoundRect(mem, 0, 0, cx, cy, std::max(4, cx / 4), std::max(4, cy / 4));
+  ::SelectObject(mem, old_br);
+  ::SelectObject(mem, old_pen);
+  ::DeleteObject(br);
+  ::DeleteObject(pen);
+
+  HFONT font = ::CreateFontW(-static_cast<int>(cy * 0.72), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+  HGDIOBJ old_font = ::SelectObject(mem, font);
+  ::SetBkMode(mem, TRANSPARENT);
+  ::SetTextColor(mem, RGB(255, 255, 255));
+  RECT rc{0, 0, cx, cy};
+  const wchar_t* glyph = ascii ? L"英" : L"中";
+  ::DrawTextW(mem, glyph, 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  ::SelectObject(mem, old_font);
+  ::DeleteObject(font);
+  ::SelectObject(mem, old_bmp);
+  ::DeleteDC(mem);
+  if (screen) ::ReleaseDC(nullptr, screen);
+
+  auto* px = static_cast<uint32_t*>(bits);
+  for (int i = 0; i < cx * cy; ++i) {
+    if ((px[i] & 0x00FFFFFFu) != 0) px[i] |= 0xFF000000u;
+  }
+
+  ICONINFO ii{};
+  ii.fIcon = TRUE;
+  ii.hbmColor = color_bmp;
+  ii.hbmMask = mask_bmp;
+  HICON icon = ::CreateIconIndirect(&ii);
+  ::DeleteObject(color_bmp);
+  ::DeleteObject(mask_bmp);
+  return icon;
+}
+
 bool EnsureTrayIcon(HostContext* ctx, HWND hwnd) {
   if (!ctx || !hwnd) return false;
+  if (!ctx->icon_zh) ctx->icon_zh = CreateModeTrayIcon(false);
+  if (!ctx->icon_en) ctx->icon_en = CreateModeTrayIcon(true);
+  bool ascii = false;
+  if (ctx->st) {
+    std::lock_guard<std::mutex> lk(ctx->st->mu);
+    ascii = ctx->st->ascii_mode;
+  }
+  ctx->nid.hIcon = ascii ? ctx->icon_en : ctx->icon_zh;
   if (!ctx->nid.hIcon) {
     const int cx = ::GetSystemMetrics(SM_CXSMICON);
     const int cy = ::GetSystemMetrics(SM_CYSMICON);
@@ -1257,7 +1420,10 @@ bool EnsureTrayIcon(HostContext* ctx, HWND hwnd) {
   ctx->nid.uID = kTrayIconId;
   ctx->nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
   ctx->nid.uCallbackMessage = hkrime::win::kWmTrayIcon;
-  ::wcsncpy_s(ctx->nid.szTip, L"HKRIME 客语输入法（点击打开设置）", _TRUNCATE);
+  ::wcsncpy_s(ctx->nid.szTip,
+              ascii ? L"HKRIME 客语输入法（英文 · 点击打开设置）"
+                    : L"HKRIME 客语输入法（中文 · 点击打开设置）",
+              _TRUNCATE);
 
   if (ctx->tray_added && ::Shell_NotifyIconW(NIM_MODIFY, &ctx->nid) != FALSE) {
     ::KillTimer(hwnd, kTimerTrayRetry);
@@ -1409,6 +1575,29 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case kWmScheduleCommitFallback:
       ::SetTimer(hwnd, kTimerCommitFallback, kCommitFallbackDelayMs, nullptr);
       return 0;
+    case kWmUpdateTrayMode:
+      EnsureTrayIcon(ctx, hwnd);
+      return 0;
+    case kWmTrayNotify: {
+      std::wstring title, body;
+      bool is_err = false;
+      {
+        std::lock_guard<std::mutex> lk(ctx->st->notify_mu);
+        title = ctx->st->notify_title;
+        body = ctx->st->notify_body;
+        is_err = ctx->st->notify_is_error;
+      }
+      if (!ctx->tray_added) EnsureTrayIcon(ctx, hwnd);
+      if (ctx->tray_added && !body.empty()) {
+        NOTIFYICONDATAW info = ctx->nid;
+        info.uFlags = NIF_INFO;
+        info.dwInfoFlags = (is_err ? NIIF_ERROR : NIIF_INFO) | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        ::wcsncpy_s(info.szInfoTitle, title.empty() ? L"HKRIME 客语输入法" : title.c_str(), _TRUNCATE);
+        ::wcsncpy_s(info.szInfo, body.c_str(), _TRUNCATE);
+        ::Shell_NotifyIconW(NIM_MODIFY, &info);
+      }
+      return 0;
+    }
     case WM_TIMER:
       if (wp == kTimerTrayRetry) {
         EnsureTrayIcon(ctx, hwnd);
@@ -1466,6 +1655,15 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                  checked_id, MF_BYCOMMAND);
           }
         }
+        bool is_ascii_now = false;
+        {
+          std::lock_guard<std::mutex> lk(ctx->st->mu);
+          is_ascii_now = ctx->st->ascii_mode;
+        }
+        ::AppendMenuW(menu, MF_STRING, kMenuToggleAscii,
+                      is_ascii_now ? L"当前：英文（切换为中文）\tShift"
+                                   : L"当前：中文（切换为英文）\tShift");
+        ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (!ctx->tray_schema_ids.empty()) {
           ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(schema_menu), L"切换方案");
           ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1481,6 +1679,17 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ::AppendMenuW(menu, MF_STRING, kMenuSync, L"同步词库");
         ::AppendMenuW(menu, MF_STRING, kMenuDeploy, L"重新部署词典");
         ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        {
+          wchar_t exe_buf[MAX_PATH] = {};
+          if (::GetModuleFileNameW(nullptr, exe_buf, MAX_PATH) > 0) {
+            const std::filesystem::path unins =
+                std::filesystem::path(exe_buf).parent_path() / L"unins000.exe";
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(unins, ec)) {
+              ::AppendMenuW(menu, MF_STRING, kMenuUninstall, L"卸载 HKRIME…");
+            }
+          }
+        }
         ::AppendMenuW(menu, MF_STRING, kMenuExit, L"退出 HKRIME 后台服务");
         POINT pt{};
         ::GetCursorPos(&pt);
@@ -1492,6 +1701,14 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: {
       const UINT id = LOWORD(wp);
+      if (id == kMenuToggleAscii) {
+        {
+          std::lock_guard<std::mutex> lk(ctx->st->mu);
+          ctx->st->ascii_mode = !ctx->st->ascii_mode;
+        }
+        EnsureTrayIcon(ctx, hwnd);
+        return 0;
+      }
       if (id >= kMenuSchemaBase &&
           id < kMenuSchemaBase + static_cast<UINT>(ctx->tray_schema_ids.size())) {
         const std::string sid = ctx->tray_schema_ids[id - kMenuSchemaBase];
@@ -1533,32 +1750,57 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           std::lock_guard<std::mutex> lk(st_ptr->mu);
           st_ptr->cfg = hkrime::win::LoadAppConfig(st_ptr->user_dir, st_ptr->engine);
           if (!st_ptr->cfg.sync_dir.empty()) {
+            PostTrayNotification(*st_ptr, L"HKRIME 词库同步", L"正在同步用户词库…");
             std::string dev = st_ptr->cfg.device_id;
             if (dev.empty()) {
               char comp[128] = {};
               DWORD sz = sizeof(comp);
               dev = ::GetComputerNameA(comp, &sz) ? (std::string("win-") + comp) : "win";
             }
-            hk_engine_sync_dir(st_ptr->engine, st_ptr->cfg.sync_dir.c_str(), dev.c_str());
+            const bool ok = hk_engine_sync_dir(st_ptr->engine, st_ptr->cfg.sync_dir.c_str(), dev.c_str());
+            PostTrayNotification(*st_ptr, L"HKRIME 词库同步",
+                                 ok ? L"个人词库与同步目录已合并完成"
+                                    : L"同步失败，请检查同步目录权限",
+                                 !ok);
           } else {
-            hk_engine_flush(st_ptr->engine);
+            const bool ok = hk_engine_flush(st_ptr->engine);
+            PostTrayNotification(*st_ptr, L"HKRIME 词库同步",
+                                 ok ? L"已保存本地用户词库（尚未配置跨设备同步目录）"
+                                    : L"保存本地用户词库失败",
+                                 !ok);
           }
         }).detach();
       } else if (id == kMenuDeploy) {
         ServerState* st_ptr = ctx->st;
         std::thread([st_ptr]() {
+          bool ok = false;
+          PostTrayNotification(*st_ptr, L"HKRIME 部署", L"正在重新编译词典与方案…");
           {
             std::lock_guard<std::mutex> lk(st_ptr->mu);
             if (st_ptr->sess) {
               hk_session_destroy(st_ptr->sess);
               st_ptr->sess = nullptr;
             }
-            hk_engine_deploy(st_ptr->engine, true);
+            ok = hk_engine_deploy(st_ptr->engine, true);
             st_ptr->cfg = hkrime::win::LoadAppConfig(st_ptr->user_dir, st_ptr->engine);
             RecreateSessionLocked(*st_ptr, st_ptr->cfg.active_schema);
           }
           NotifySettingsRefresh(*st_ptr);
+          PostTrayNotification(*st_ptr, L"HKRIME 部署",
+                               ok ? L"方案与词典部署完成" : L"部署失败，请检查方案或词典格式",
+                               !ok);
         }).detach();
+      } else if (id == kMenuUninstall) {
+        wchar_t exe_buf[MAX_PATH] = {};
+        if (::GetModuleFileNameW(nullptr, exe_buf, MAX_PATH) > 0) {
+          const std::filesystem::path unins =
+              std::filesystem::path(exe_buf).parent_path() / L"unins000.exe";
+          std::error_code ec;
+          if (std::filesystem::is_regular_file(unins, ec)) {
+            ::ShellExecuteW(hwnd, L"runas", unins.c_str(), nullptr,
+                            unins.parent_path().c_str(), SW_SHOWNORMAL);
+          }
+        }
       } else if (id == kMenuExit) {
         ::PostQuitMessage(0);
       }
@@ -1738,6 +1980,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   }
 
   if (host_ctx.tray_added) ::Shell_NotifyIconW(NIM_DELETE, &host_ctx.nid);
+  if (host_ctx.icon_zh) ::DestroyIcon(host_ctx.icon_zh);
+  if (host_ctx.icon_en) ::DestroyIcon(host_ctx.icon_en);
   while (st.hw_workers.load() > 0) ::Sleep(10);
   if (st.hw) {
     hk_hw_close(st.hw);

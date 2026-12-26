@@ -42,12 +42,14 @@ class HkrimeEditSession final : public ITfEditSession {
  public:
   HkrimeEditSession(HkrimeTextService* svc, ITfContext* ctx, IpcReply reply)
       : svc_(svc), ctx_(ctx), reply_(std::move(reply)) {
+    DllAddRef();
     svc_->AddRef();
     ctx_->AddRef();
   }
   ~HkrimeEditSession() {
     ctx_->Release();
     svc_->Release();
+    DllRelease();
   }
 
   STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
@@ -83,6 +85,7 @@ class CaretQueryEditSession final : public ITfEditSession {
  public:
   CaretQueryEditSession(HkrimeTextService* svc, ITfContext* ctx, ITfContextView* view = nullptr)
       : svc_(svc), ctx_(ctx), view_(view) {
+    DllAddRef();
     svc_->AddRef();
     ctx_->AddRef();
     if (view_) view_->AddRef();
@@ -91,6 +94,7 @@ class CaretQueryEditSession final : public ITfEditSession {
     if (view_) view_->Release();
     ctx_->Release();
     svc_->Release();
+    DllRelease();
   }
 
   STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
@@ -187,13 +191,36 @@ uint32_t TranslateChinesePunctuation(WPARAM vk, bool shift) {
 
 }  // namespace
 
+bool IsImmersiveHostProcess() {
+  if (::IsImmersiveProcess(::GetCurrentProcess()) != FALSE) return true;
+  HANDLE tok = nullptr;
+  if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+    DWORD is_ac = 0;
+    DWORD cb = sizeof(is_ac);
+    const bool ok =
+        ::GetTokenInformation(tok, TokenIsAppContainer, &is_ac, sizeof(is_ac), &cb) != FALSE;
+    ::CloseHandle(tok);
+    if (ok && is_ac != 0) return true;
+  }
+  return false;
+}
+
 HkrimeTextService::HkrimeTextService(HINSTANCE hinst) {
+  DllAddRef();
   hinst_ = hinst;
+  inproc_ui_mode_ = IsImmersiveHostProcess();
+  inproc_popup_.SetInstance(hinst);
   pipe_.SetDllModule(hinst);
 }
 
 HkrimeTextService::~HkrimeTextService() {
-  Deactivate();
+  if (thread_mgr_) {
+    // Guard against double-destroy if destructor somehow runs while still active.
+    ++ref_;
+    Deactivate();
+    --ref_;
+  }
+  DllRelease();
 }
 
 STDMETHODIMP HkrimeTextService::QueryInterface(REFIID riid, void** ppv) {
@@ -253,34 +280,45 @@ STDMETHODIMP HkrimeTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
 }
 
 STDMETHODIMP HkrimeTextService::Deactivate() {
+  // Keep `this` alive across UnadviseKeyEventSink / UnadviseSink callbacks so
+  // MSCTF.dll releasing its sink refs can never destroy `this` mid-Deactivate().
+  AddRef();
   if (composition_) {
     composition_->Release();
     composition_ = nullptr;
   }
   composing_ = false;
   panel_open_ = false;
+  inproc_popup_.Destroy();
   DestroyHelperWindow();
   SetActiveContext(nullptr);
 
   if (thread_mgr_) {
+    ITfThreadMgr* mgr = thread_mgr_;
+    thread_mgr_ = nullptr;
+    const TfClientId cid = client_id_;
+    client_id_ = TF_CLIENTID_NULL;
+
     ITfKeystrokeMgr* km = nullptr;
-    if (SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr, reinterpret_cast<void**>(&km)))) {
-      km->UnadviseKeyEventSink(client_id_);
+    if (cid != TF_CLIENTID_NULL &&
+        SUCCEEDED(mgr->QueryInterface(IID_ITfKeystrokeMgr, reinterpret_cast<void**>(&km))) && km) {
+      km->UnadviseKeyEventSink(cid);
       km->Release();
     }
     if (thread_mgr_sink_cookie_ != TF_INVALID_COOKIE) {
+      const DWORD cookie = thread_mgr_sink_cookie_;
+      thread_mgr_sink_cookie_ = TF_INVALID_COOKIE;
       ITfSource* src = nullptr;
-      if (SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&src)))) {
-        src->UnadviseSink(thread_mgr_sink_cookie_);
+      if (SUCCEEDED(mgr->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&src))) && src) {
+        src->UnadviseSink(cookie);
         src->Release();
       }
-      thread_mgr_sink_cookie_ = TF_INVALID_COOKIE;
     }
-    thread_mgr_->Release();
-    thread_mgr_ = nullptr;
+    mgr->Release();
   }
   client_id_ = TF_CLIENTID_NULL;
   pipe_.Disconnect();
+  Release();
   return S_OK;
 }
 
@@ -452,12 +490,25 @@ void HkrimeTextService::PollPending() {
   if (!reply.commit_text.empty()) CommitPendingText(reply.commit_text);
 }
 
+void HkrimeTextService::SyncInprocPopup() {
+  if (!inproc_ui_mode_) return;
+  IpcReply ui_rep = pipe_.Call(OpCode::kGetUiSnapshot);
+  if (!ui_rep.ok) {
+    inproc_popup_.Hide();
+    return;
+  }
+  HWND owner = ::GetForegroundWindow();
+  if (!owner) owner = ::GetFocus();
+  RECT caret = has_sent_caret_ ? last_sent_caret_ : RECT{200, 200, 202, 224};
+  inproc_popup_.ApplySerialized(ui_rep.preedit, caret, owner);
+}
+
 STDMETHODIMP HkrimeTextService::OnSetFocus(BOOL foreground) {
   foreground_ = foreground;
   if (foreground) {
     ResolveActiveContext();
     if (helper_hwnd_ && ::GetModuleHandleW(L"HkrimeServer.exe") == nullptr) {
-      pipe_.Call(OpCode::kFocusIn, HelperHwndU32());
+      pipe_.Call(OpCode::kFocusIn, HelperHwndU32(), inproc_ui_mode_ ? 1u : 0u);
       PollPending();
     }
   }
@@ -466,6 +517,7 @@ STDMETHODIMP HkrimeTextService::OnSetFocus(BOOL foreground) {
     pipe_.Call(OpCode::kFocusOut);
     composing_ = false;
     panel_open_ = false;
+    if (inproc_ui_mode_) inproc_popup_.Hide();
     UpdatePollTimer();
     SetActiveContext(nullptr);
   }
@@ -764,6 +816,7 @@ STDMETHODIMP HkrimeTextService::OnTestKeyUp(ITfContext*, WPARAM wparam, LPARAM, 
     if (ascii_mode_ && composing_) {
       pipe_.Call(OpCode::kFocusOut);
       composing_ = false;
+      if (inproc_ui_mode_) inproc_popup_.Hide();
     }
   }
   return S_OK;
@@ -815,6 +868,9 @@ STDMETHODIMP HkrimeTextService::OnKeyDown(ITfContext* pic, WPARAM wparam, LPARAM
     HRESULT hr_sess = S_OK;
     pic->RequestEditSession(client_id_, es, TF_ES_SYNC | TF_ES_READWRITE, &hr_sess);
     es->Release();
+  }
+  if (inproc_ui_mode_) {
+    SyncInprocPopup();
   }
   *eaten = TRUE;
   return S_OK;

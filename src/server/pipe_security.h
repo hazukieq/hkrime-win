@@ -13,12 +13,14 @@ namespace hkrime::win {
 class AppContainerPipeSecurity {
  public:
   AppContainerPipeSecurity() {
-    // D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)
+    // D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)(A;;GRGW;;;S-1-15-2-2)
     // AU = Authenticated Users (standard desktop apps like Notepad/Chrome/VS Code)
     // AC = ALL APPLICATION PACKAGES (UWP / Store AppContainer apps)
+    // S-1-15-2-2 = ALL RESTRICTED APPLICATION PACKAGES (Windows Search SearchApp/SearchHost LPAC)
     // S:(ML;;NW;;;LW) -> Low Mandatory Label so Low-Integrity / AppContainer clients can connect.
     static constexpr wchar_t kSddl[] =
-        L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)S:(ML;;NW;;;LW)";
+        L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)(A;;GRGW;;;S-1-15-2-2)"
+        L"S:(ML;;NW;;;LW)";
     if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
             kSddl, SDDL_REVISION_1, &sd_, nullptr)) {
       sa_.nLength = sizeof(SECURITY_ATTRIBUTES);

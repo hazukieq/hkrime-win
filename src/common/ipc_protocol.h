@@ -31,6 +31,7 @@ enum class OpCode : uint16_t {
   kPollPendingPanel = 11,  // drains the queued handwriting commit (server -> TSF push)
   kReloadConfig = 12,      // reloads config.toml + state.toml in O(1) without deploy
   kSyncNow = 13,           // runs hk_engine_sync_dir (or flush if sync_dir is empty)
+  kGetUiSnapshot = 14,     // returns serialized candidate/toast UI for in-process Immersive/Search popup
 };
 
 enum class PanelKind : uint32_t {

@@ -6,9 +6,13 @@
 #include <atomic>
 #include <string>
 
+#include "tsf/inproc_candidate_window.h"
 #include "tsf/pipe_client.h"
 
 namespace hkrime::win {
+
+void DllAddRef();
+void DllRelease();
 
 class HkrimeTextService final : public ITfTextInputProcessorEx,
                                 public ITfKeyEventSink,
@@ -72,6 +76,7 @@ class HkrimeTextService final : public ITfTextInputProcessorEx,
   void CaptureContextFromDocument(ITfDocumentMgr* dim);
   void ResolveActiveContext();
   void CommitPendingText(const std::string& text);
+  void SyncInprocPopup();
 
   std::atomic<LONG> ref_{1};
   HINSTANCE hinst_ = nullptr;
@@ -93,6 +98,8 @@ class HkrimeTextService final : public ITfTextInputProcessorEx,
   bool panel_open_ = false;
   bool ascii_mode_ = false;
   bool shift_alone_ = false;
+  bool inproc_ui_mode_ = false;
+  InprocCandidateWindow inproc_popup_;
   PipeClient pipe_;
 };
 

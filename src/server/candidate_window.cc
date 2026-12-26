@@ -278,7 +278,9 @@ void CandidateWindow::SyncMarqueeState() {
 void CandidateWindow::ApplyState(const CandidateUiState& state) {
   state_ = state;
   if (!hwnd_) return;
-  if (!state_.visible || (state_.preedit.empty() && state_.page_label.empty() &&
+  ::KillTimer(hwnd_, 3u /* kModeToastTimerId */);
+  const bool is_toast = !state_.mode_toast.empty();
+  if (!state_.visible || (!is_toast && state_.preedit.empty() && state_.page_label.empty() &&
                           state_.items.empty() && state_.tabs.empty())) {
     StopMarquee();
     marquee_sig_.clear();
@@ -288,6 +290,9 @@ void CandidateWindow::ApplyState(const CandidateUiState& state) {
   RebuildLayout();
   ResizeAndPosition();
   SyncMarqueeState();
+  if (is_toast) {
+    ::SetTimer(hwnd_, 3u /* kModeToastTimerId */, 950u, nullptr);
+  }
   if (!::IsWindowVisible(hwnd_)) {
     ::ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   }
@@ -517,9 +522,10 @@ void CandidateWindow::ResizeAndPosition() {
   if (dpi == 0) dpi = 96;
   const float scale = static_cast<float>(dpi) / 96.0f;
 
-  const bool is_panel = (state_.panel != PanelKind::kNone);
-  const bool is_symbols = (state_.panel == PanelKind::kSymbols);
-  const bool is_horiz = (!is_panel && state_.horizontal);
+  const bool is_toast = !state_.mode_toast.empty();
+  const bool is_panel = (!is_toast && state_.panel != PanelKind::kNone);
+  const bool is_symbols = (!is_toast && state_.panel == PanelKind::kSymbols);
+  const bool is_horiz = (!is_toast && !is_panel && state_.horizontal);
 
   const float header_h = (state_.preedit.empty() && state_.page_label.empty()) ? 6.0f : kHeaderH;
   const float tabs_h = state_.tabs.empty() ? 0.0f : kTabsH;
@@ -528,6 +534,12 @@ void CandidateWindow::ResizeAndPosition() {
   float total_w = kMinVertCardW;
   float total_h = 60.0f;
 
+  int visible_rows = 0;
+  if (is_toast) {
+    const float tw = MeasureTextWidth(state_.mode_toast, fmt_preedit_);
+    total_w = std::clamp(tw + 26.0f, 44.0f, 120.0f);
+    total_h = 26.0f;
+  } else {
   const float preedit_w = MeasureTextWidth(state_.preedit, fmt_preedit_) + kPadX * 2.0f +
                           (state_.page_label.empty()
                                ? 0.0f
@@ -535,7 +547,6 @@ void CandidateWindow::ResizeAndPosition() {
   const float footer_w = MeasureTextWidth(state_.footer_hint, fmt_hint_) + kPadX * 2.0f;
   total_w = std::max({total_w, preedit_w, footer_w, tabs_total_width_ + 24.0f});
 
-  int visible_rows = 0;
   if (is_symbols) {
     const int cols = std::max(1, symbol_cols_);
     const float cell_w = cols >= 7 ? 52.0f : (cols >= 4 ? 84.0f : 148.0f);
@@ -572,6 +583,7 @@ void CandidateWindow::ResizeAndPosition() {
     }
     total_w = std::clamp(std::max(total_w, max_row_w), kMinVertCardW, kMaxVertCardW);
     total_h = header_h + static_cast<float>(state_.items.size()) * kListRowH + footer_h + 6.0f;
+  }
   }
 
   // Store viewport geometry (DIPs) for clipping in Paint.
@@ -641,7 +653,8 @@ void CandidateWindow::ResizeAndPosition() {
         DiscardResources();
       }
     } else if (hwnd_rt_) {
-      const int r_px = std::max(2, static_cast<int>(std::lround(kCardRadius * scale)));
+      const float radius_dip = state_.mode_toast.empty() ? kCardRadius : (total_h * 0.5f);
+      const int r_px = std::max(2, static_cast<int>(std::lround(radius_dip * scale)));
       HRGN rgn = ::CreateRoundRectRgn(0, 0, win_w_ + 1, win_h_ + 1, r_px * 2, r_px * 2);
       if (rgn && ::SetWindowRgn(hwnd_, rgn, TRUE) == 0) ::DeleteObject(rgn);
       hwnd_rt_->SetDpi(fdpi, fdpi);
@@ -671,6 +684,43 @@ void CandidateWindow::Paint() {
     solid_brush_->SetColor(RgbColor(rgb, alpha));
     rt_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), solid_brush_, w);
   };
+
+  // macOS-style single full-pill capsule for 中/英 mode switch (no outer card double border).
+  if (!state_.mode_toast.empty()) {
+    const float pill_r = sz.height * 0.5f;
+    const uint32_t pill_bg = state_.mode_toast_ascii
+                                 ? (pal.is_dark ? 0x2C2C2Eu : 0xFFFFFFu)
+                                 : pal.selected_bg;
+    const uint32_t pill_border = state_.mode_toast_ascii
+                                     ? (pal.is_dark ? 0x52555Cu : 0xC8CDD5u)
+                                     : pal.selected_bg;
+    const uint32_t pill_fg = state_.mode_toast_ascii
+                                 ? (pal.is_dark ? 0xF5F5F7u : 0x1D1D1Fu)
+                                 : pal.selected_text;
+    const D2D1_RECT_F prc = D2D1::RectF(0.75f, 0.75f, sz.width - 0.75f, sz.height - 0.75f);
+    fill_rr(prc, pill_r - 0.75f, pill_bg, 0.96f);
+    solid_brush_->SetColor(RgbColor(pill_border, state_.mode_toast_ascii ? 0.90f : 0.35f));
+    rt_->DrawRoundedRectangle(D2D1::RoundedRect(prc, pill_r - 0.75f, pill_r - 0.75f),
+                              solid_brush_, 0.9f);
+    if (fmt_preedit_) {
+      fmt_preedit_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+      fmt_preedit_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+      DrawClippedText(state_.mode_toast, fmt_preedit_,
+                      D2D1::RectF(4.0f, 0.0f, sz.width - 4.0f, sz.height), pill_fg);
+      fmt_preedit_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+      fmt_preedit_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    }
+    const HRESULT end_hr = rt_->EndDraw();
+    if (end_hr == D2DERR_RECREATE_TARGET) {
+      DiscardResources();
+    } else if (use_dcomp_ && swap_chain_) {
+      const HRESULT phr = swap_chain_->Present(0, 0);
+      if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
+        DiscardResources();
+      }
+    }
+    return;
+  }
 
   if (use_dcomp_) {
     fill_rr(D2D1::RectF(0.5f, 0.5f, sz.width - 0.5f, sz.height - 0.5f), kCardRadius, pal.bg, 0.98f);
@@ -910,6 +960,15 @@ LRESULT CALLBACK CandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 LRESULT CandidateWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_TIMER:
+      if (wp == 3u /* kModeToastTimerId */) {
+        ::KillTimer(hwnd_, 3u);
+        if (!state_.mode_toast.empty()) {
+          state_.visible = false;
+          state_.mode_toast.clear();
+          ::ShowWindow(hwnd_, SW_HIDE);
+        }
+        return 0;
+      }
       if (wp == kMarqueeDelayTimerId) {
         ::KillTimer(hwnd_, kMarqueeDelayTimerId);
         marquee_delay_pending_ = false;

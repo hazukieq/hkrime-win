@@ -12,6 +12,15 @@ namespace {
 HINSTANCE g_hinst = nullptr;
 std::atomic<LONG> g_dll_refs{0};
 
+}  // namespace
+
+namespace hkrime::win {
+void DllAddRef() { ++g_dll_refs; }
+void DllRelease() { --g_dll_refs; }
+}  // namespace hkrime::win
+
+namespace {
+
 class HkrimeClassFactory final : public IClassFactory {
  public:
   STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {

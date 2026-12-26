@@ -27,6 +27,8 @@ struct CandidateUiState {
   PanelKind panel = PanelKind::kNone;
   bool horizontal = true;
   bool menu_badge_pill = false;
+  bool mode_toast_ascii = false;
+  std::wstring mode_toast;  // Non-empty => compact floating 中/英 pill with auto-hide
   std::string comment_mode = "auto";
   std::wstring preedit;
   std::wstring page_label;

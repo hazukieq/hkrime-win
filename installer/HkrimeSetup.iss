@@ -46,6 +46,7 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant ""*S-1-15-2-1:(OI)(CI)(RX)"" /T /C /Q"; StatusMsg: "正在配置 UWP 应用沙盒访问权限…"; Flags: runhidden waituntilterminated
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant ""*S-1-15-2-2:(OI)(CI)(RX)"" /T /C /Q"; StatusMsg: "正在配置 Windows 搜索沙盒访问权限…"; Flags: runhidden waituntilterminated
 Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\HkrimeTsf.dll"""; StatusMsg: "正在注册 Windows TSF 输入法服务…"; Flags: runhidden waituntilterminated
 Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command ""$l = Get-WinUserLanguageList; $zh = $l | Where-Object {{ $_.LanguageTag -like 'zh-Hans*' }} | Select-Object -First 1; if (-not $zh) {{ $zh = (New-WinUserLanguageList 'zh-Hans-CN')[0]; $l.Add($zh) }}; $tip = '0804:{{6E7B4A21-9D3C-4B8F-A12E-5C8F3A1D7E01}}{{6E7B4A21-9D3C-4B8F-A12E-5C8F3A1D7E02}}'; if ($zh.InputMethodTips -notcontains $tip) {{ $zh.InputMethodTips.Add($tip); Set-WinUserLanguageList $l -Force }}"""; StatusMsg: "正在将 HKRIME 添加到系统输入法列表…"; Flags: runhidden waituntilterminated runasoriginaluser
 Filename: "{app}\HkrimeServer.exe"; Parameters: "--onboarding"; Description: "启动 HKRIME 并打开首次配置引导（安装方案与下载语言模型）"; Flags: nowait postinstall runasoriginaluser
@@ -53,6 +54,7 @@ Filename: "{app}\HkrimeServer.exe"; Parameters: "--onboarding"; Description: "�
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM HkrimeSettings.exe"; Flags: runhidden; RunOnceId: "KillHkrimeSettings"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM HkrimeServer.exe"; Flags: runhidden; RunOnceId: "KillHkrimeServer"
+Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command ""$l = Get-WinUserLanguageList; $tip = '0804:{{6E7B4A21-9D3C-4B8F-A12E-5C8F3A1D7E01}}{{6E7B4A21-9D3C-4B8F-A12E-5C8F3A1D7E02}}'; $changed = $false; foreach ($lang in $l) {{ if ($lang.InputMethodTips -contains $tip) {{ [void]$lang.InputMethodTips.Remove($tip); $changed = $true }} }}; if ($changed) {{ Set-WinUserLanguageList $l -Force }}"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHkrimeTip"
 Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\HkrimeTsf.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregHkrimeTsf"
 
 [Code]
