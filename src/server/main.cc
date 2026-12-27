@@ -1317,23 +1317,39 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             if (now_composing) resp.flags |= hkrime::win::kRespComposing;
             resp.candidate_count = snap->num_candidates;
 
+            const auto slice = hkrime::win::policy::SlicePage(
+                snap->num_candidates, page_size, st.page, st.cursor_in_page, snap->has_more);
+            const uint32_t active_idx =
+                (slice.end_exclusive > slice.start_index)
+                    ? (slice.start_index +
+                       std::min(st.cursor_in_page, slice.end_exclusive - slice.start_index - 1))
+                    : 0u;
+            const char* active_comp_pre =
+                (now_composing && snap->num_candidates > 0)
+                    ? hk_session_candidate_preedit(st.sess, active_idx, false)
+                    : nullptr;
+            const std::string display_comp_pre =
+                (active_comp_pre && *active_comp_pre) ? active_comp_pre : raw_pre;
+
             if (now_composing && st.cfg.inline_preedit) {
-              if (st.cfg.preedit_style == "preview" && snap->num_candidates > 0 &&
-                  snap->candidates[0].display_text) {
-                preedit = snap->candidates[0].display_text;
+              if (st.cfg.preedit_style == "preview" && snap->num_candidates > 0) {
+                const char* active_prev_pre =
+                    hk_session_candidate_preedit(st.sess, active_idx, true);
+                preedit = (active_prev_pre && *active_prev_pre)
+                              ? active_prev_pre
+                              : (snap->candidates[0].display_text ? snap->candidates[0].display_text
+                                                                  : raw_pre);
               } else {
-                preedit = raw_pre;
+                preedit = display_comp_pre;
               }
             }
 
-            const auto slice = hkrime::win::policy::SlicePage(
-                snap->num_candidates, page_size, st.page, st.cursor_in_page, snap->has_more);
             ui.visible = now_composing && st.active_panel == hkrime::win::PanelKind::kNone;
             ui.panel = hkrime::win::PanelKind::kNone;
             ui.horizontal = st.cfg.horizontal;
             ui.comment_mode = st.cfg.comment_mode;
             ui.palette = hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
-            ui.preedit = Utf8ToWide(raw_pre);
+            ui.preedit = Utf8ToWide(display_comp_pre);
             ui.caret_rect = st.last_caret;
             const uint32_t page_count =
                 snap->num_candidates == 0
