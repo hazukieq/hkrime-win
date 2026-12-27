@@ -42,8 +42,8 @@ class PipeClient {
           last_launch_ms_ = now;
           TryLaunchServer();
         }
-        for (int i = 0; i < 8 && pipe_ == INVALID_HANDLE_VALUE; ++i) {
-          ::Sleep(40);
+        for (int i = 0; i < 30 && pipe_ == INVALID_HANDLE_VALUE; ++i) {
+          ::Sleep(50);
           pipe_ = ::CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                 OPEN_EXISTING, 0, nullptr);
           if (pipe_ == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_PIPE_BUSY) {

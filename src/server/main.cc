@@ -2005,7 +2005,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
     ::CloseHandle(mtx);
     return 1;
   }
-  hk_engine_deploy(st.engine, false);
+  // Fast lazy startup aligned with hkrime-ibus & Android: open pre-compiled dictionaries
+  // on demand for the active schema (~30ms) instead of eagerly loading all 9 schemas +
+  // KenLM models before the Named Pipe comes online. Fall back to full deploy on first run.
+  st.cfg = hkrime::win::LoadAppConfig(st.user_dir, nullptr);
+  if (!hk_engine_open_prepared(st.engine, st.cfg.active_schema.c_str())) {
+    hk_engine_deploy(st.engine, false);
+  }
   st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
   st.sess = hk_session_create(st.engine, st.cfg.active_schema.c_str());
   if (!st.sess) st.sess = hk_session_create(st.engine, nullptr);
