@@ -276,6 +276,9 @@ STDMETHODIMP HkrimeTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, D
     src->Release();
   }
   CreateHelperWindow();
+  if (::GetModuleHandleW(L"HkrimeServer.exe") == nullptr) {
+    pipe_.Call(OpCode::kFocusIn, HelperHwndU32(), inproc_ui_mode_ ? 1u : 0u);
+  }
   return S_OK;
 }
 
@@ -283,6 +286,11 @@ STDMETHODIMP HkrimeTextService::Deactivate() {
   // Keep `this` alive across UnadviseKeyEventSink / UnadviseSink callbacks so
   // MSCTF.dll releasing its sink refs can never destroy `this` mid-Deactivate().
   AddRef();
+  if (::GetModuleHandleW(L"HkrimeServer.exe") == nullptr) {
+    // arg0 = 1 signals TSF IME deactivation (switched away to another IME)
+    // so HkrimeServer hides both candidate UI and the tray mode icon.
+    pipe_.Call(OpCode::kFocusOut, 1u);
+  }
   if (composition_) {
     composition_->Release();
     composition_ = nullptr;

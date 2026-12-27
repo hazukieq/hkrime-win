@@ -53,6 +53,7 @@ constexpr UINT kWmOpenOnboarding = WM_APP + 124;
 constexpr UINT kWmUpdateTrayMode = WM_APP + 125;
 constexpr UINT kWmTrayNotify = WM_APP + 126;
 constexpr UINT kWmScheduleIdleTrim = WM_APP + 127;
+constexpr UINT kWmSetTrayVisible = WM_APP + 128;
 constexpr UINT_PTR kTimerCommitFallback = 2;
 constexpr UINT kCommitFallbackDelayMs = 80;
 constexpr UINT_PTR kTimerTrayRetry = 3;
@@ -1104,8 +1105,10 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         }
       } else if (st.sess) {
         if (op == hkrime::win::OpCode::kFocusOut) {
-          // Ignore stale FocusOut from a previously blurred client after another client focused.
-          const bool is_stale = (req.client_id != 0 && st.active_client_id != 0 &&
+          const bool deactivating = (req.arg0 != 0);
+          // Ignore stale FocusOut from a previously blurred client after another client focused,
+          // unless this is an explicit TSF Deactivate() (user switched away to another IME).
+          const bool is_stale = (!deactivating && req.client_id != 0 && st.active_client_id != 0 &&
                                  req.client_id != st.active_client_id);
           if (is_stale) {
             skip_ui_update = true;
@@ -1120,6 +1123,9 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             st.last_total_cands = 0;
             st.last_has_more = false;
             st.last_commit_ms = 0;
+            if (deactivating && st.host_hwnd) {
+              ::PostMessageW(st.host_hwnd, kWmSetTrayVisible, 0, 0);
+            }
             HkResourceStats rs{};
             if (hk_engine_resource_stats(st.engine, &rs) && st.host_hwnd) {
               ::PostMessageW(st.host_hwnd, kWmScheduleIdleTrim,
@@ -1145,7 +1151,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           RememberTargetHelperLocked(st, req.client_id, req.arg0);
           st.client_immersive = (req.arg1 != 0);
           if (st.host_hwnd) {
-            ::PostMessageW(st.host_hwnd, kWmUpdateTrayMode, st.ascii_mode ? 1 : 0, 0);
+            ::PostMessageW(st.host_hwnd, kWmSetTrayVisible, 1, 0);
           }
           handled = true;
         } else if (op == hkrime::win::OpCode::kKeyEvent &&
@@ -1428,6 +1434,8 @@ struct HostContext {
   HICON icon_en = nullptr;
   UINT wm_taskbar_created = 0;
   bool tray_added = false;
+  bool tray_wanted = true;
+  bool no_tray = false;
   std::vector<std::string> tray_schema_ids;
 };
 
@@ -1502,7 +1510,7 @@ HICON CreateModeTrayIcon(bool ascii) {
 }
 
 bool EnsureTrayIcon(HostContext* ctx, HWND hwnd) {
-  if (!ctx || !hwnd) return false;
+  if (!ctx || !hwnd || ctx->no_tray || !ctx->tray_wanted) return false;
   if (!ctx->icon_zh) ctx->icon_zh = CreateModeTrayIcon(false);
   if (!ctx->icon_en) ctx->icon_en = CreateModeTrayIcon(true);
   bool ascii = false;
@@ -1544,6 +1552,15 @@ bool EnsureTrayIcon(HostContext* ctx, HWND hwnd) {
   ctx->tray_added = false;
   ::SetTimer(hwnd, kTimerTrayRetry, kTrayRetryDelayMs, nullptr);
   return false;
+}
+
+void RemoveTrayIcon(HostContext* ctx, HWND hwnd) {
+  if (!ctx || !hwnd) return;
+  ::KillTimer(hwnd, kTimerTrayRetry);
+  if (ctx->tray_added) {
+    ::Shell_NotifyIconW(NIM_DELETE, &ctx->nid);
+    ctx->tray_added = false;
+  }
 }
 
 void ShowToolWindow(HostContext* ctx, hkrime::win::PanelKind kind, bool toggle = false) {
@@ -1680,8 +1697,18 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case kWmScheduleCommitFallback:
       ::SetTimer(hwnd, kTimerCommitFallback, kCommitFallbackDelayMs, nullptr);
       return 0;
+    case kWmSetTrayVisible:
+      ctx->tray_wanted = (wp != 0);
+      if (ctx->tray_wanted && !ctx->no_tray) {
+        EnsureTrayIcon(ctx, hwnd);
+      } else {
+        RemoveTrayIcon(ctx, hwnd);
+      }
+      return 0;
     case kWmUpdateTrayMode:
-      EnsureTrayIcon(ctx, hwnd);
+      if (ctx->tray_wanted && !ctx->no_tray) {
+        EnsureTrayIcon(ctx, hwnd);
+      }
       return 0;
     case kWmTrayNotify: {
       std::wstring title, body;
@@ -2074,6 +2101,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   host_ctx.handwriting = &hw_win;
   host_ctx.symbols_window = &symbols_win;
   host_ctx.clipboard_window = &clipboard_win;
+  host_ctx.no_tray = no_tray;
+  host_ctx.tray_wanted = !no_tray;
   host_ctx.wm_taskbar_created = ::RegisterWindowMessageW(L"TaskbarCreated");
 
   WNDCLASSEXW hwc{};

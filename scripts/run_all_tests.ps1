@@ -54,4 +54,9 @@ if (-not $SkipSettingsUi) {
   }
 }
 
+$guiScript = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "test_gui_e2e.ps1"
+if (Test-Path $guiScript) {
+  Run-Step "7. Interactive Desktop GUI E2E Test" { & $guiScript }
+}
+
 Write-Host "`nALL HKRIME-WIN TESTS PASSED." -ForegroundColor Green
