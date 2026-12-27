@@ -29,6 +29,7 @@ struct SchemaMeta {
   int table_max_code_length = 0;
   bool table_auto_select = false;
   bool table_completion = true;
+  bool table_auto_space = false;
   std::vector<std::wstring> table_guide_tokens;
 
   bool has_double_pinyin = false;

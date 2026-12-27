@@ -96,6 +96,7 @@ SchemaMeta LoadSchemaMeta(const std::string& schema_path) {
     if (auto v = (*table)["auto_select"].value<bool>()) meta.table_auto_select = *v;
     if (auto v = (*table)["completion"].value<bool>()) meta.table_completion = *v;
     else if (auto v = (*table)["enable_completion"].value<bool>()) meta.table_completion = *v;
+    if (auto v = (*table)["auto_space"].value<bool>()) meta.table_auto_space = *v;
     if (auto v = (*table)["max_code_length"].value<int64_t>()) meta.table_max_code_length = static_cast<int>(*v);
     if (const toml::table* dm = (*table)["display_map"].as_table()) {
       for (const auto& [k, v] : *dm) {

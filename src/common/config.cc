@@ -696,10 +696,18 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
         }
         if (auto v = (*sec)["auto_select"].value<bool>()) sp.auto_select = *v;
         if (auto v = (*sec)["completion"].value<bool>()) sp.completion = *v;
+        if (auto v = (*sec)["auto_space"].value<bool>()) sp.auto_space = *v;
+        if (auto v = (*sec)["fuzzy_mn"].value<bool>()) sp.fuzzy_mn = *v;
+        if (auto v = (*sec)["fuzzy_pt"].value<bool>()) sp.fuzzy_pt = *v;
+        if (auto v = (*sec)["fuzzy_nng"].value<bool>()) sp.fuzzy_nng = *v;
+        if (auto v = (*sec)["typo_corrections"].value<bool>()) sp.typo_corrections = *v;
         if (auto v = (*sec)["tone_display_mode"].value<std::string>()) sp.tone_display_mode = *v;
         if (auto v = (*sec)["tone_trigger"].value<std::string>()) sp.tone_trigger = *v;
         if (sp.grammar.has_value() || sp.max_code_length.has_value() ||
             sp.auto_select.has_value() || sp.completion.has_value() ||
+            sp.auto_space.has_value() || sp.fuzzy_mn.has_value() ||
+            sp.fuzzy_pt.has_value() || sp.fuzzy_nng.has_value() ||
+            sp.typo_corrections.has_value() ||
             sp.tone_display_mode.has_value() || sp.tone_trigger.has_value()) {
           cfg.schemas[std::string(key.str())] = sp;
         }
@@ -716,6 +724,7 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
     if (auto v = (*inp)["kaomoji"].value<bool>()) cfg.kaomoji = *v;
     if (auto v = (*inp)["custom_phrase"].value<bool>()) cfg.custom_phrase = *v;
     if (auto v = (*inp)["english_mix"].value<bool>()) cfg.english_mix = *v;
+    if (auto v = (*inp)["auto_space"].value<bool>()) cfg.auto_space = *v;
     if (auto v = (*inp)["show_tone"].value<bool>()) cfg.show_tone = *v;
     if (auto v = (*inp)["tone_display_mode"].value<std::string>()) cfg.tone_display_mode = *v;
     if (auto v = (*inp)["tone_trigger"].value<std::string>()) cfg.tone_trigger = *v;
@@ -758,6 +767,7 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
   os << "kaomoji = " << (cfg.kaomoji ? "true" : "false") << "\n";
   os << "custom_phrase = " << (cfg.custom_phrase ? "true" : "false") << "\n";
   os << "english_mix = " << (cfg.english_mix ? "true" : "false") << "\n";
+  os << "auto_space = " << (cfg.auto_space ? "true" : "false") << "\n";
   os << "show_tone = " << (cfg.show_tone ? "true" : "false") << "\n";
   if (!cfg.tone_display_mode.empty()) {
     os << "tone_display_mode = \"" << EscapeToml(cfg.tone_display_mode) << "\"\n";
@@ -791,6 +801,9 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
   for (const auto& [id, sp] : cfg.schemas) {
     if (!sp.grammar.has_value() && !sp.max_code_length.has_value() &&
         !sp.auto_select.has_value() && !sp.completion.has_value() &&
+        !sp.auto_space.has_value() && !sp.fuzzy_mn.has_value() &&
+        !sp.fuzzy_pt.has_value() && !sp.fuzzy_nng.has_value() &&
+        !sp.typo_corrections.has_value() &&
         !sp.tone_display_mode.has_value() && !sp.tone_trigger.has_value()) {
       continue;
     }
@@ -806,6 +819,21 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
     }
     if (sp.completion.has_value()) {
       os << "completion = " << (*sp.completion ? "true" : "false") << "\n";
+    }
+    if (sp.auto_space.has_value()) {
+      os << "auto_space = " << (*sp.auto_space ? "true" : "false") << "\n";
+    }
+    if (sp.fuzzy_mn.has_value()) {
+      os << "fuzzy_mn = " << (*sp.fuzzy_mn ? "true" : "false") << "\n";
+    }
+    if (sp.fuzzy_pt.has_value()) {
+      os << "fuzzy_pt = " << (*sp.fuzzy_pt ? "true" : "false") << "\n";
+    }
+    if (sp.fuzzy_nng.has_value()) {
+      os << "fuzzy_nng = " << (*sp.fuzzy_nng ? "true" : "false") << "\n";
+    }
+    if (sp.typo_corrections.has_value()) {
+      os << "typo_corrections = " << (*sp.typo_corrections ? "true" : "false") << "\n";
     }
     if (sp.tone_display_mode.has_value()) {
       os << "tone_display_mode = \"" << EscapeToml(*sp.tone_display_mode) << "\"\n";
@@ -871,13 +899,14 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
                         HK_FLAG_NEURAL_LEARNING | HK_FLAG_PERSONAL_CORPUS |
                         HK_FLAG_TRADITIONAL | HK_FLAG_EMOJI | HK_FLAG_KAOMOJI |
                         HK_FLAG_CUSTOM_PHRASE | HK_FLAG_ENGLISH_MIX | HK_FLAG_SHOW_TONE |
-                        HK_FLAG_PRIVATE_MODE;
+                        HK_FLAG_AUTO_SPACE | HK_FLAG_PRIVATE_MODE;
   uint32_t flags = 0;
   if (cfg.traditional) flags |= HK_FLAG_TRADITIONAL;
   if (cfg.emoji) flags |= HK_FLAG_EMOJI;
   if (cfg.kaomoji) flags |= HK_FLAG_KAOMOJI;
   if (cfg.custom_phrase) flags |= HK_FLAG_CUSTOM_PHRASE;
   if (cfg.english_mix) flags |= HK_FLAG_ENGLISH_MIX;
+  if (sp.auto_space.value_or(cfg.auto_space)) flags |= HK_FLAG_AUTO_SPACE;
   const std::string tone_mode = sp.tone_display_mode.value_or(cfg.tone_display_mode);
   const std::string tone_trig = sp.tone_trigger.value_or(cfg.tone_trigger);
   const bool show_tone = (tone_mode != "off") && cfg.show_tone;
@@ -905,10 +934,10 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
       if (!fuzzy.empty()) fuzzy.push_back(';');
       fuzzy.append(r);
     };
-    if (cfg.fuzzy_mn) add_rule("@m=n");
-    if (cfg.fuzzy_pt) add_rule("@p=t");
-    if (cfg.fuzzy_nng) add_rule("@n=ng");
-    if (cfg.typo_corrections) {
+    if (sp.fuzzy_mn.value_or(cfg.fuzzy_mn)) add_rule("@m=n");
+    if (sp.fuzzy_pt.value_or(cfg.fuzzy_pt)) add_rule("@p=t");
+    if (sp.fuzzy_nng.value_or(cfg.fuzzy_nng)) add_rule("@n=ng");
+    if (sp.typo_corrections.value_or(cfg.typo_corrections)) {
       add_rule("@gn>ng");
       add_rule("@na>an");
       add_rule("@ma>am");

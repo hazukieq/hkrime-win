@@ -393,6 +393,7 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   os << "\"kaomoji\":" << (cfg.kaomoji ? "true" : "false") << ",";
   os << "\"custom_phrase\":" << (cfg.custom_phrase ? "true" : "false") << ",";
   os << "\"english_mix\":" << (cfg.english_mix ? "true" : "false") << ",";
+  os << "\"auto_space\":" << (cfg.auto_space ? "true" : "false") << ",";
   os << "\"show_tone\":" << (cfg.show_tone ? "true" : "false") << ",";
   os << "\"tone_display_mode\":" << JsonStr(cfg.tone_display_mode) << ",";
   os << "\"tone_trigger\":" << JsonStr(cfg.tone_trigger) << ",";
@@ -434,6 +435,11 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     kv_bool("grammar", sp.grammar);
     kv_bool("auto_select", sp.auto_select);
     kv_bool("completion", sp.completion);
+    kv_bool("auto_space", sp.auto_space);
+    kv_bool("fuzzy_mn", sp.fuzzy_mn);
+    kv_bool("fuzzy_pt", sp.fuzzy_pt);
+    kv_bool("fuzzy_nng", sp.fuzzy_nng);
+    kv_bool("typo_corrections", sp.typo_corrections);
     if (sp.max_code_length.has_value()) {
       if (!first_k) os << ",";
       first_k = false;
@@ -497,6 +503,7 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     os << "\"has_tones\":" << (s.meta.has_tones ? "true" : "false") << ",";
     os << "\"table_auto_select\":" << (s.meta.table_auto_select ? "true" : "false") << ",";
     os << "\"table_completion\":" << (s.meta.table_completion ? "true" : "false") << ",";
+    os << "\"table_auto_space\":" << (s.meta.table_auto_space ? "true" : "false") << ",";
     os << "\"table_max_code_length\":" << s.meta.table_max_code_length << ",";
     write_wvec("table_guide_tokens", s.meta.table_guide_tokens);
     write_wvec("double_pinyin_initials", s.meta.double_pinyin_initials);
@@ -561,6 +568,7 @@ void ApplyConfigFromJson(const std::string& user_dir, const JVal& jc) {
   rd_bool("kaomoji", &cfg.kaomoji);
   rd_bool("custom_phrase", &cfg.custom_phrase);
   rd_bool("english_mix", &cfg.english_mix);
+  rd_bool("auto_space", &cfg.auto_space);
   rd_bool("show_tone", &cfg.show_tone);
   rd_str("tone_display_mode", &cfg.tone_display_mode);
   rd_str("tone_trigger", &cfg.tone_trigger);
@@ -601,6 +609,11 @@ void ApplyConfigFromJson(const std::string& user_dir, const JVal& jc) {
       if (const auto* v = obj.Find("grammar"); v && v->kind == JVal::kBool) sp.grammar = v->b;
       if (const auto* v = obj.Find("auto_select"); v && v->kind == JVal::kBool) sp.auto_select = v->b;
       if (const auto* v = obj.Find("completion"); v && v->kind == JVal::kBool) sp.completion = v->b;
+      if (const auto* v = obj.Find("auto_space"); v && v->kind == JVal::kBool) sp.auto_space = v->b;
+      if (const auto* v = obj.Find("fuzzy_mn"); v && v->kind == JVal::kBool) sp.fuzzy_mn = v->b;
+      if (const auto* v = obj.Find("fuzzy_pt"); v && v->kind == JVal::kBool) sp.fuzzy_pt = v->b;
+      if (const auto* v = obj.Find("fuzzy_nng"); v && v->kind == JVal::kBool) sp.fuzzy_nng = v->b;
+      if (const auto* v = obj.Find("typo_corrections"); v && v->kind == JVal::kBool) sp.typo_corrections = v->b;
       if (const auto* v = obj.Find("max_code_length"); v && v->kind == JVal::kNum) {
         sp.max_code_length = static_cast<int>(v->num);
       }

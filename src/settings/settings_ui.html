@@ -855,6 +855,11 @@ function renderSchemaDetail() {
   const toneTrig = ov.tone_trigger !== undefined ? ov.tone_trigger : (S.config.tone_trigger || '');
   const autoSel = ov.auto_select !== undefined ? ov.auto_select : s.table_auto_select;
   const compOn = ov.completion !== undefined ? ov.completion : s.table_completion;
+  const autoSpaceOn = ov.auto_space !== undefined ? ov.auto_space : (S.config.auto_space !== false);
+  const fuzzyMn = ov.fuzzy_mn !== undefined ? ov.fuzzy_mn : !!S.config.fuzzy_mn;
+  const fuzzyPt = ov.fuzzy_pt !== undefined ? ov.fuzzy_pt : !!S.config.fuzzy_pt;
+  const fuzzyNng = ov.fuzzy_nng !== undefined ? ov.fuzzy_nng : !!S.config.fuzzy_nng;
+  const typoCorr = ov.typo_corrections !== undefined ? ov.typo_corrections : !!S.config.typo_corrections;
   const maxLen = ov.max_code_length !== undefined ? ov.max_code_length : s.table_max_code_length;
   const lengths = Array.from(new Set([0, 2, 3, 4, 5, 6, maxLen])).sort((a, b) => a - b);
   const scriptLabel = s.script === 'hans' ? '简体' : (s.script === 'hant' ? '繁体' : '');
@@ -926,6 +931,11 @@ function renderSchemaDetail() {
           ${lengths.map(n => `<option value="${n}" ${n === maxLen ? 'selected' : ''}>${n ? n + ' 码' : '不限'}</option>`).join('')}
         </select>
       </div>
+      ${(s.table_auto_space || s.script === 'latin') ? `
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','auto_space',${!autoSpaceOn})">
+        <div class="row-body"><div class="row-title">英文自动空格</div><div class="row-desc">选词后智能补空格，遇标点自动取消</div></div>
+        <div class="switch ${autoSpaceOn ? 'on' : ''}"></div>
+      </div>` : ''}
     </div>` : ''}
 
     ${(s.kind === 'phonetic' || s.kind === 'double_pinyin') && !unsup ? `
@@ -934,6 +944,25 @@ function renderSchemaDetail() {
       <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','grammar',${!grammarOn})">
         <div class="row-body"><div class="row-title">整句语法模型</div><div class="row-desc">使用跨词语法优化整句候选</div></div>
         <div class="switch ${grammarOn ? 'on' : ''}"></div>
+      </div>
+    </div>
+    <div class="group-hd"><div class="group-title">模糊音与纠错</div></div>
+    <div class="card">
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','fuzzy_mn',${!fuzzyMn})">
+        <div class="row-body"><div class="row-title">-m / -n 韵尾模糊</div><div class="row-desc">合口鼻音韵尾与舌尖鼻音韵尾互通</div></div>
+        <div class="switch ${fuzzyMn ? 'on' : ''}"></div>
+      </div>
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','fuzzy_pt',${!fuzzyPt})">
+        <div class="row-body"><div class="row-title">-p / -t 入声韵尾模糊</div><div class="row-desc">双唇入声韵尾与舌尖入声韵尾互通</div></div>
+        <div class="switch ${fuzzyPt ? 'on' : ''}"></div>
+      </div>
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','fuzzy_nng',${!fuzzyNng})">
+        <div class="row-body"><div class="row-title">-n / -ng 前后鼻音模糊</div><div class="row-desc">前后鼻音韵尾互通</div></div>
+        <div class="switch ${fuzzyNng ? 'on' : ''}"></div>
+      </div>
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','typo_corrections',${!typoCorr})">
+        <div class="row-body"><div class="row-title">常见按键纠错</div><div class="row-desc">自动纠正 gn→ng、na→an、ma→am、ni→in、mi→im、ht→th</div></div>
+        <div class="switch ${typoCorr ? 'on' : ''}"></div>
       </div>
     </div>` : ''}
 

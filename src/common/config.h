@@ -43,6 +43,11 @@ struct SchemaPrefs {
   std::optional<int> max_code_length;
   std::optional<bool> auto_select;
   std::optional<bool> completion;
+  std::optional<bool> auto_space;
+  std::optional<bool> fuzzy_mn;
+  std::optional<bool> fuzzy_pt;
+  std::optional<bool> fuzzy_nng;
+  std::optional<bool> typo_corrections;
   std::optional<std::string> tone_display_mode;
   std::optional<std::string> tone_trigger;
 };
@@ -68,6 +73,7 @@ struct AppConfig {
   bool kaomoji = true;  // ywz
   bool custom_phrase = true;
   bool english_mix = true;
+  bool auto_space = true;
   bool show_tone = true;
   std::string tone_display_mode;  // "" (schema default) | "vowel" | "suffix" | "off"
   std::string tone_trigger;       // "" (schema default ';') | "tab" | "\\" | "/" | single char
