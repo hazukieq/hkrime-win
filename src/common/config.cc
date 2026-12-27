@@ -564,6 +564,23 @@ std::string DefaultUserDataDir() {
 }
 
 std::string ResolveUserDataDir() {
+  // Optional environment override for isolated testing (unset in normal production).
+  wchar_t env_buf[MAX_PATH * 2] = {};
+  const DWORD env_n = ::GetEnvironmentVariableW(L"HKRIME_WIN_USER_DIR", env_buf,
+                                                static_cast<DWORD>(std::size(env_buf)));
+  if (env_n > 0 && env_n < std::size(env_buf)) {
+    std::filesystem::path p(env_buf);
+    std::error_code ec;
+    std::filesystem::create_directories(p, ec);
+    const int u8len = ::WideCharToMultiByte(CP_UTF8, 0, p.wstring().c_str(), -1, nullptr, 0,
+                                            nullptr, nullptr);
+    std::string out(u8len > 1 ? u8len - 1 : 0, '\0');
+    if (u8len > 1) {
+      ::WideCharToMultiByte(CP_UTF8, 0, p.wstring().c_str(), -1, out.data(), u8len, nullptr,
+                            nullptr);
+    }
+    if (!out.empty()) return out;
+  }
   HKEY hkey = nullptr;
   if (::RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\HKRIME", 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
     wchar_t wbuf[MAX_PATH * 2] = {};

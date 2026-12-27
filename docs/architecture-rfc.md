@@ -23,7 +23,7 @@
 | **UWP / AppContainer 兼容性** | 高（Named Pipe 授予 `S-1-15-2-1` ALL APPCONTAINERS 权限即可穿透沙盒） | 高 | **不可行**（沙盒内无法读写 `%APPDATA%\hkrime`） |
 | **宿主稳定性与内存占用** | 极高（DLL < 200 KB；词典/KenLM/Transformer 仅在 Server 加载 1 份，无 `*.hkudb` 并发锁冲突） | 高 | **差**（每个应用加载一份词典，崩溃直接拖垮宿主） |
 | **多架构支持（x64/x86/ARM64）** | 3 个极薄 DLL 共用 1 个 Server 进程，WOW64 32 位旧程序无缝兼容 | 同左 | 需为每个架构维护完整重型 DLL |
-| **与现有生态协同成本** | 极低（纯 C++17/20，与 `hkrime-core` / `ibus-hkrime` 工具链和 C API 完全同构） | 中高（Rust + MSVC C++17 混合链接与调试成本高） | 低但架构缺陷致命 |
+| **与现有生态协同成本** | 极低（纯 C++17/20，与 `hkrime-core` / `hkrime-ibus` 工具链和 C API 完全同构） | 中高（Rust + MSVC C++17 混合链接与调试成本高） | 低但架构缺陷致命 |
 | **成熟开源参考** | `rime/weasel`（纯 TSF + Direct2D/DirectComposition）、`metasequoia-ime` | 少量实验项目 | 已被 Windows 10/11 淘汰 |
 
 **结论**：采用 **方案 A**（薄 TSF COM DLL + 独立 `HkrimeServer.exe` + Named Pipe IPC + Direct2D/DirectWrite 候选窗），不兼容已废弃的 IMM32。
@@ -41,7 +41,7 @@
    - Named Pipe 安全描述符显式授权 `ALL APPLICATION PACKAGES`（`S-1-15-2-1`）与当前登录用户，确保 UWP / Edge / Terminal / 微信 / Office 全部可连通。
    - 使用 **Direct2D + DirectWrite + DWM Win11 圆角** 绘制悬浮候选窗（Per-Monitor V2 DPI 感知，复用 `hkrime/DESIGN.md` `6dp` 圆角与 10 色 `ThemePalette`）。
 3. **跨端行为锚定**
-   - 与 Android 外设键盘模式及 `ibus-hkrime` 保持一致：`Ctrl + Shift + /` 方案与候选窗菜单、`[`/`]`/`/`/`\`/`~` 歧义中文标点候选、未使用字母（如客语 `w/y/x`）原样进 preedit 并 `Enter` 上屏、`Shift+Delete` 删词、`Backspace` 撤回。
+   - 与 Android 外设键盘模式及 `hkrime-ibus` 保持一致：`Ctrl + Shift + /` 方案与候选窗菜单、`[`/`]`/`/`/`\`/`~` 歧义中文标点候选、未使用字母（如客语 `w/y/x`）原样进 preedit 并 `Enter` 上屏、`Shift+Delete` 删词、`Backspace` 撤回。
    - 用户目录统一为 `%APPDATA%\hkrime\`（`config.toml`、`schemas/*.toml`、`dicts/*.tsv`、`models/*`、`userdb/*.hkudb`、`logs/win-YYYYMMDD.log`）。
 
 ---

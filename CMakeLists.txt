@@ -178,3 +178,22 @@ target_compile_definitions(hkrime_win_settings_test PRIVATE
 if(MSVC)
   target_compile_options(hkrime_win_settings_test PRIVATE /utf-8 /W3)
 endif()
+
+# 8. hkrime_win_parity_test.exe: isolated end-to-end parity suite aligned with IBus & Android
+add_executable(hkrime_win_parity_test
+  src/tests/parity_suite.cc
+  src/common/config.cc
+  src/server/app.manifest
+)
+target_include_directories(hkrime_win_parity_test PRIVATE
+  src
+  "${HKRIME_CORE_DIR}/include"
+  "${HKRIME_CORE_DIR}/third_party"
+)
+target_link_libraries(hkrime_win_parity_test PRIVATE advapi32 user32 shell32 psapi)
+target_compile_definitions(hkrime_win_parity_test PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS HKRIME_NO_CORE_ENGINE
+)
+if(MSVC)
+  target_compile_options(hkrime_win_parity_test PRIVATE /utf-8 /W3)
+endif()

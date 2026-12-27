@@ -31,6 +31,7 @@ namespace {
 constexpr wchar_t kTrayWndClass[] = L"HkrimeServerTrayHost";
 constexpr UINT kTrayIconId = 1;
 constexpr uint32_t kMaxSnapshotCandidates = 64u;
+constexpr size_t kMaxCodeLength = 48u;
 
 enum TrayMenuId : UINT {
   kMenuToggleAscii = 2000,
@@ -51,10 +52,12 @@ constexpr UINT kWmScheduleCommitFallback = WM_APP + 123;
 constexpr UINT kWmOpenOnboarding = WM_APP + 124;
 constexpr UINT kWmUpdateTrayMode = WM_APP + 125;
 constexpr UINT kWmTrayNotify = WM_APP + 126;
+constexpr UINT kWmScheduleIdleTrim = WM_APP + 127;
 constexpr UINT_PTR kTimerCommitFallback = 2;
 constexpr UINT kCommitFallbackDelayMs = 80;
 constexpr UINT_PTR kTimerTrayRetry = 3;
 constexpr UINT kTrayRetryDelayMs = 1500;
+constexpr UINT_PTR kTimerIdleTrim = 4;
 
 enum class MenuTab : int {
   kSchema = 0,
@@ -84,9 +87,21 @@ std::string WideToUtf8(const std::wstring& w) {
 }
 
 std::wstring BuildSessionPipeName() {
+  wchar_t env_buf[256] = {};
+  const DWORD n = ::GetEnvironmentVariableW(L"HKRIME_WIN_PIPE_NAME", env_buf,
+                                            static_cast<DWORD>(std::size(env_buf)));
+  if (n > 0 && n < std::size(env_buf)) {
+    return std::wstring(env_buf, n);
+  }
   DWORD sid = 0;
   ::ProcessIdToSessionId(::GetCurrentProcessId(), &sid);
   return std::wstring(hkrime::win::kPipeNamePrefix) + std::to_wstring(sid);
+}
+
+bool EnvFlagEnabled(const wchar_t* name) {
+  wchar_t buf[16] = {};
+  const DWORD n = ::GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+  return n > 0 && buf[0] != L'0';
 }
 
 std::string ResolveUserDir() {
@@ -206,6 +221,8 @@ struct ServerState {
   bool private_mode = false;
   bool ascii_mode = false;
   bool client_immersive = false;
+  uint64_t active_client_id = 0;
+  int64_t last_commit_ms = 0;
 
   uint32_t page = 0;
   uint32_t cursor_in_page = 0;
@@ -480,7 +497,7 @@ std::vector<hkrime::win::ClipboardEntry> CurrentClipboardEntries(ServerState& st
 int MenuRowCount(ServerState& st) {
   switch (static_cast<MenuTab>(st.menu_tab)) {
     case MenuTab::kSchema: return static_cast<int>(GetMenuSchemaRows(st.engine, st.cfg).size());
-    case MenuTab::kSwitch: return 7;
+    case MenuTab::kSwitch: return 8;
     case MenuTab::kTheme: return static_cast<int>(GetMenuThemeRows(st.user_dir).size());
     case MenuTab::kGuide: return static_cast<int>(GetMenuGuideRows().size());
   }
@@ -580,6 +597,7 @@ hkrime::win::CandidateUiState BuildPanelUi(ServerState& st) {
         add(TradLabel(st.cfg.traditional), L"切换");
         add(std::wstring(st.cfg.emoji ? L"✓ Emoji 联想" : L"○ Emoji 联想"), L"切换");
         add(std::wstring(st.cfg.kaomoji ? L"✓ 颜文字联想" : L"○ 颜文字联想"), L"切换");
+        add(std::wstring(st.cfg.english_mix ? L"✓ 中英混输" : L"○ 中英混输"), L"切换");
         add(std::wstring(L"候选窗排列：") + (st.cfg.horizontal ? L"横排" : L"竖排"), L"切换");
         add(L"每页候选数：" + std::to_wstring(st.cfg.page_size) + L" 个", L"+1");
         add(L"候选拼音提示：" + CommentModeLabel(st.cfg.comment_mode), L"切换");
@@ -639,6 +657,7 @@ void RecreateSessionLocked(ServerState& st, const std::string& schema_id) {
   st.last_composing = false;
   st.last_total_cands = 0;
   st.last_has_more = false;
+  st.last_commit_ms = 0;
 }
 
 void ToggleSchemaEnable(ServerState& st, const std::string& schema_id, bool enable,
@@ -689,20 +708,21 @@ void CycleSwitchRow(ServerState& st, int row) {
     case 0: st.cfg.traditional = !st.cfg.traditional; break;
     case 1: st.cfg.emoji = !st.cfg.emoji; break;
     case 2: st.cfg.kaomoji = !st.cfg.kaomoji; break;
-    case 3: st.cfg.horizontal = !st.cfg.horizontal; break;
-    case 4:
+    case 3: st.cfg.english_mix = !st.cfg.english_mix; break;
+    case 4: st.cfg.horizontal = !st.cfg.horizontal; break;
+    case 5:
       st.cfg.page_size = (std::clamp(st.cfg.page_size, 3, 9) >= 9)
                              ? 3
                              : std::clamp(st.cfg.page_size, 3, 9) + 1;
       st.page = 0;
       st.cursor_in_page = 0;
       break;
-    case 5:
+    case 6:
       if (st.cfg.comment_mode == "auto") st.cfg.comment_mode = "off";
       else if (st.cfg.comment_mode == "off") st.cfg.comment_mode = "show";
       else st.cfg.comment_mode = "auto";
       break;
-    case 6: {
+    case 7: {
       int idx = 0;
       if (!st.cfg.inline_preedit) idx = 2;
       else if (st.cfg.preedit_style == "composition") idx = 1;
@@ -916,6 +936,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
     std::string preedit;
     bool handled = false;
     bool panel_open = false;
+    bool skip_ui_update = false;
     hkrime::win::CandidateUiState ui;
 
     {
@@ -951,6 +972,13 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
         if (st.sess && !st.cfg.active_schema.empty() && st.cfg.active_schema != prev_schema) {
           hk_session_select_schema(st.sess, st.cfg.active_schema.c_str());
+          HkTrimResult tr{};
+          hk_engine_trim_idle(st.engine, false, &tr);
+          if (st.host_hwnd) {
+            ::PostMessageW(st.host_hwnd, kWmScheduleIdleTrim,
+                           static_cast<WPARAM>(std::min<uint64_t>(tr.next_trim_delay_ms, 0x7FFFFFFFu)),
+                           0);
+          }
         }
         ApplyRuntimeConfigLocked(st);
         if (st.active_panel == hkrime::win::PanelKind::kQuickMenu) {
@@ -1056,24 +1084,64 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         panel_open = (st.active_panel != hkrime::win::PanelKind::kNone);
         if (!st.pending_hw_commit.empty()) {
           const int64_t age = NowMs() - st.pending_hw_commit_ms;
-          if (age < 0 || age > 60000) {
+          if (st.private_mode || age < 0 || age > 60000) {
             st.pending_hw_commit.clear();
           } else if (req.arg0 != 0) {
+            if (st.sess) {
+              if (st.last_composing) {
+                hk_session_reset(st.sess);
+                st.page = 0;
+                st.cursor_in_page = 0;
+                st.last_composing = false;
+                st.last_total_cands = 0;
+                st.last_has_more = false;
+              }
+              hk_session_editor_boundary(st.sess);
+            }
             commit_text = std::move(st.pending_hw_commit);
             st.pending_hw_commit.clear();
           }
         }
       } else if (st.sess) {
         if (op == hkrime::win::OpCode::kFocusOut) {
-          hk_session_reset(st.sess);
-          st.active_panel = hkrime::win::PanelKind::kNone;
-          st.page = 0;
-          st.cursor_in_page = 0;
-          st.last_composing = false;
-          st.last_total_cands = 0;
-          st.last_has_more = false;
+          // Ignore stale FocusOut from a previously blurred client after another client focused.
+          const bool is_stale = (req.client_id != 0 && st.active_client_id != 0 &&
+                                 req.client_id != st.active_client_id);
+          if (is_stale) {
+            skip_ui_update = true;
+          } else {
+            hk_session_reset(st.sess);
+            hk_session_editor_boundary(st.sess);
+            st.active_client_id = 0;
+            st.active_panel = hkrime::win::PanelKind::kNone;
+            st.page = 0;
+            st.cursor_in_page = 0;
+            st.last_composing = false;
+            st.last_total_cands = 0;
+            st.last_has_more = false;
+            st.last_commit_ms = 0;
+            HkResourceStats rs{};
+            if (hk_engine_resource_stats(st.engine, &rs) && st.host_hwnd) {
+              ::PostMessageW(st.host_hwnd, kWmScheduleIdleTrim,
+                             static_cast<WPARAM>(std::min<uint64_t>(rs.next_trim_delay_ms, 0x7FFFFFFFu)),
+                             0);
+            }
+          }
           handled = true;
         } else if (op == hkrime::win::OpCode::kFocusIn) {
+          if (req.client_id != 0 && st.active_client_id != 0 &&
+              req.client_id != st.active_client_id) {
+            hk_session_reset(st.sess);
+            hk_session_editor_boundary(st.sess);
+            st.active_panel = hkrime::win::PanelKind::kNone;
+            st.page = 0;
+            st.cursor_in_page = 0;
+            st.last_composing = false;
+            st.last_total_cands = 0;
+            st.last_has_more = false;
+            st.last_commit_ms = 0;
+          }
+          if (req.client_id != 0) st.active_client_id = req.client_id;
           RememberTargetHelperLocked(st, req.client_id, req.arg0);
           st.client_immersive = (req.arg1 != 0);
           if (st.host_hwnd) {
@@ -1120,11 +1188,31 @@ void HandleClient(HANDLE pipe, ServerState& st) {
                 handled = true;
               }
             }
+            if (handled) {
+              st.last_commit_ms = 0;
+              HkTrimResult tr{};
+              hk_engine_trim_idle(st.engine, false, &tr);
+              if (st.host_hwnd) {
+                ::PostMessageW(st.host_hwnd, kWmScheduleIdleTrim,
+                               static_cast<WPARAM>(std::min<uint64_t>(tr.next_trim_delay_ms, 0x7FFFFFFFu)),
+                               0);
+              }
+            }
             st.page = 0;
             st.cursor_in_page = 0;
           } else if (op == hkrime::win::OpCode::kKeyEvent) {
             const uint32_t kv = req.arg0;
             const uint32_t mods = req.arg1;
+            // Aligned with Android & IBus: immediate Backspace after a commit atomically
+            // rolls back userdb, context, and neural cache, while passing BS to the editor.
+            if (!composing && kv == 0xFF08u && st.last_commit_ms > 0) {
+              hk_session_undo_last_commit(st.sess);
+              st.last_commit_ms = 0;
+              handled = false;
+            } else {
+            if (!composing && kv != 0xFF08u) {
+              st.last_commit_ms = 0;
+            }
             const bool is_horiz = st.cfg.horizontal;
             const auto slice = hkrime::win::policy::SlicePage(
                 total_cands, page_size, st.page, st.cursor_in_page, st.last_has_more);
@@ -1162,9 +1250,9 @@ void HandleClient(HANDLE pipe, ServerState& st) {
               const uint32_t pick = slice.page_no * page_size + slot;
               if (slot < page_size && pick < total_cands) {
                 handled = hk_session_select_candidate(st.sess, pick);
+                st.page = 0;
+                st.cursor_in_page = 0;
               }
-              st.page = 0;
-              st.cursor_in_page = 0;
             } else if (is_space) {
               if (total_cands > 0) {
                 const uint32_t pick = slice.page_no * page_size + slice.highlighted_slot;
@@ -1190,14 +1278,31 @@ void HandleClient(HANDLE pipe, ServerState& st) {
               st.cursor_in_page = 0;
               handled = true;
             } else {
-              handled = hk_session_key_event(st.sess, kv, mods);
-              st.page = 0;
-              st.cursor_in_page = 0;
+              // Aligned with Android & IBus MAX_CODE_LENGTH (48).
+              bool at_limit = false;
+              if (composing && ((kv >= 'a' && kv <= 'z') || kv == '\'') && !(mods & 0x3u)) {
+                if (const HkSnapshot* cur = hk_session_snapshot(st.sess, 1)) {
+                  const char* raw = cur->raw_input ? cur->raw_input : "";
+                  if (std::strlen(raw) >= kMaxCodeLength) {
+                    at_limit = true;
+                    handled = true;
+                  }
+                }
+              }
+              if (!at_limit) {
+                handled = hk_session_key_event(st.sess, kv, mods);
+                st.page = 0;
+                st.cursor_in_page = 0;
+              }
+            }
             }
           }
 
           if (const HkSnapshot* snap = hk_session_snapshot(st.sess, kMaxSnapshotCandidates)) {
-            if (snap->commit_text) commit_text = snap->commit_text;
+            if (snap->commit_text) {
+              commit_text = snap->commit_text;
+              if (!commit_text.empty()) st.last_commit_ms = NowMs();
+            }
             const std::string raw_pre = snap->preedit ? snap->preedit : "";
             const bool now_composing = !raw_pre.empty() || snap->num_candidates > 0;
             st.last_composing = now_composing;
@@ -1255,7 +1360,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
     }
 
     const auto op = static_cast<hkrime::win::OpCode>(req.opcode);
-    if (op != hkrime::win::OpCode::kPing && op != hkrime::win::OpCode::kUpdateCaret &&
+    if (!skip_ui_update && op != hkrime::win::OpCode::kPing && op != hkrime::win::OpCode::kUpdateCaret &&
         op != hkrime::win::OpCode::kPollPendingPanel &&
         op != hkrime::win::OpCode::kReloadConfig &&
         op != hkrime::win::OpCode::kSyncNow &&
@@ -1598,7 +1703,32 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
+    case kWmScheduleIdleTrim: {
+      ::KillTimer(hwnd, kTimerIdleTrim);
+      const UINT delay = static_cast<UINT>(wp);
+      if (delay > 0) {
+        ::SetTimer(hwnd, kTimerIdleTrim, delay, nullptr);
+      }
+      return 0;
+    }
     case WM_TIMER:
+      if (wp == kTimerIdleTrim) {
+        ::KillTimer(hwnd, kTimerIdleTrim);
+        uint64_t next_delay = 0;
+        {
+          std::lock_guard<std::mutex> lk(ctx->st->mu);
+          if (ctx->st->engine) {
+            HkTrimResult tr{};
+            hk_engine_trim_idle(ctx->st->engine, false, &tr);
+            next_delay = tr.next_trim_delay_ms;
+          }
+        }
+        if (next_delay > 0) {
+          ::SetTimer(hwnd, kTimerIdleTrim,
+                     static_cast<UINT>(std::min<uint64_t>(next_delay, 0x7FFFFFFFu)), nullptr);
+        }
+        return 0;
+      }
       if (wp == kTimerTrayRetry) {
         EnsureTrayIcon(ctx, hwnd);
         return 0;
@@ -1820,7 +1950,17 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
 
   DWORD sid = 0;
   ::ProcessIdToSessionId(::GetCurrentProcessId(), &sid);
-  const std::wstring mtx_name = L"Local\\HkrimeServer-s" + std::to_wstring(sid);
+  std::wstring mtx_name = L"Local\\HkrimeServer-s" + std::to_wstring(sid);
+  {
+    wchar_t env_mtx[256] = {};
+    const DWORD mn = ::GetEnvironmentVariableW(L"HKRIME_WIN_MUTEX_NAME", env_mtx,
+                                               static_cast<DWORD>(std::size(env_mtx)));
+    if (mn > 0 && mn < std::size(env_mtx)) {
+      mtx_name.assign(env_mtx, mn);
+    }
+  }
+  const bool no_tray = EnvFlagEnabled(L"HKRIME_WIN_NO_TRAY");
+  const bool no_onboarding = EnvFlagEnabled(L"HKRIME_WIN_NO_ONBOARDING");
   HANDLE mtx = ::CreateMutexW(nullptr, TRUE, mtx_name.c_str());
   if (!mtx || ::GetLastError() == ERROR_ALREADY_EXISTS) {
     if (want_onboarding || want_settings) {
@@ -1942,12 +2082,14 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   st.host_hwnd = host_hwnd;
 
   if (host_hwnd) {
-    ::AddClipboardFormatListener(host_hwnd);
-    if (host_ctx.wm_taskbar_created != 0) {
-      ::ChangeWindowMessageFilterEx(host_hwnd, host_ctx.wm_taskbar_created, MSGFLT_ALLOW, nullptr);
+    if (!no_tray) {
+      ::AddClipboardFormatListener(host_hwnd);
+      if (host_ctx.wm_taskbar_created != 0) {
+        ::ChangeWindowMessageFilterEx(host_hwnd, host_ctx.wm_taskbar_created, MSGFLT_ALLOW, nullptr);
+      }
+      EnsureTrayIcon(&host_ctx, host_hwnd);
     }
-    EnsureTrayIcon(&host_ctx, host_hwnd);
-    if (want_onboarding || (!want_settings && first_run_needed)) {
+    if (!no_onboarding && (want_onboarding || (!want_settings && first_run_needed))) {
       std::error_code ec;
       const std::filesystem::path onboarded_flag =
           std::filesystem::path(st.user_dir) / ".onboarded";
