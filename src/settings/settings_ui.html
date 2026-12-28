@@ -939,7 +939,7 @@ function renderSchemaDetail() {
       </div>` : ''}
       ${s.has_gloss ? `
       <div class="row">
-        <div class="row-body"><div class="row-title">音标与词性释义</div><div class="row-desc">候选栏显示美式 IPA，底栏动态展示高亮词的词性与释义</div></div>
+        <div class="row-body"><div class="row-title">音标与词性释义</div><div class="row-desc">候选栏美式 IPA 受「外观 → 候选拼音提示」总开关统管，未显示时请检查总开关；底栏动态展示词性释义</div></div>
         <div class="seg">
           <button class="${glossMode==='both'?'active':''}" onclick="saveSchemaOverride('${esc(s.id)}','gloss_mode','both')">音标+释义</button>
           <button class="${glossMode==='ipa'?'active':''}" onclick="saveSchemaOverride('${esc(s.id)}','gloss_mode','ipa')">仅音标</button>
