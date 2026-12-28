@@ -703,12 +703,14 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
         if (auto v = (*sec)["typo_corrections"].value<bool>()) sp.typo_corrections = *v;
         if (auto v = (*sec)["tone_display_mode"].value<std::string>()) sp.tone_display_mode = *v;
         if (auto v = (*sec)["tone_trigger"].value<std::string>()) sp.tone_trigger = *v;
+        if (auto v = (*sec)["gloss_mode"].value<std::string>()) sp.gloss_mode = *v;
         if (sp.grammar.has_value() || sp.max_code_length.has_value() ||
             sp.auto_select.has_value() || sp.completion.has_value() ||
             sp.auto_space.has_value() || sp.fuzzy_mn.has_value() ||
             sp.fuzzy_pt.has_value() || sp.fuzzy_nng.has_value() ||
             sp.typo_corrections.has_value() ||
-            sp.tone_display_mode.has_value() || sp.tone_trigger.has_value()) {
+            sp.tone_display_mode.has_value() || sp.tone_trigger.has_value() ||
+            sp.gloss_mode.has_value()) {
           cfg.schemas[std::string(key.str())] = sp;
         }
       }
@@ -841,6 +843,9 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
     if (sp.tone_trigger.has_value()) {
       os << "tone_trigger = \"" << EscapeToml(*sp.tone_trigger) << "\"\n";
     }
+    if (sp.gloss_mode.has_value()) {
+      os << "gloss_mode = \"" << EscapeToml(*sp.gloss_mode) << "\"\n";
+    }
   }
 
   os << "\n[peripheral]\n";
@@ -920,6 +925,7 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
   }
   hk_session_set_flags(session, mask, flags);
   hk_session_set_tone_display_mode(session, tone_mode.c_str());
+  hk_session_set_gloss_mode(session, sp.gloss_mode.value_or("both").c_str());
   char trig_ch = '\0';
   if (tone_trig == "tab" || tone_trig == "Tab") {
     trig_ch = '\t';

@@ -1350,6 +1350,12 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             ui.comment_mode = st.cfg.comment_mode;
             ui.palette = hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
             ui.preedit = Utf8ToWide(display_comp_pre);
+            if (now_composing && snap->num_candidates > 0) {
+              const char* active_gloss = hk_session_candidate_gloss(st.sess, active_idx);
+              if (active_gloss && *active_gloss) {
+                ui.footer_hint = Utf8ToWide(active_gloss);
+              }
+            }
             ui.caret_rect = st.last_caret;
             const uint32_t page_count =
                 snap->num_candidates == 0

@@ -856,6 +856,7 @@ function renderSchemaDetail() {
   const autoSel = ov.auto_select !== undefined ? ov.auto_select : s.table_auto_select;
   const compOn = ov.completion !== undefined ? ov.completion : s.table_completion;
   const autoSpaceOn = ov.auto_space !== undefined ? ov.auto_space : (S.config.auto_space !== false);
+  const glossMode = ov.gloss_mode !== undefined ? ov.gloss_mode : 'both';
   const fuzzyMn = ov.fuzzy_mn !== undefined ? ov.fuzzy_mn : !!S.config.fuzzy_mn;
   const fuzzyPt = ov.fuzzy_pt !== undefined ? ov.fuzzy_pt : !!S.config.fuzzy_pt;
   const fuzzyNng = ov.fuzzy_nng !== undefined ? ov.fuzzy_nng : !!S.config.fuzzy_nng;
@@ -935,6 +936,15 @@ function renderSchemaDetail() {
       <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','auto_space',${!autoSpaceOn})">
         <div class="row-body"><div class="row-title">英文自动空格</div><div class="row-desc">选词后智能补空格，遇标点自动取消</div></div>
         <div class="switch ${autoSpaceOn ? 'on' : ''}"></div>
+      </div>` : ''}
+      ${s.has_gloss ? `
+      <div class="row">
+        <div class="row-body"><div class="row-title">音标与词性释义</div><div class="row-desc">候选栏显示美式 IPA，底栏动态展示高亮词的词性与释义</div></div>
+        <div class="seg">
+          <button class="${glossMode==='both'?'active':''}" onclick="saveSchemaOverride('${esc(s.id)}','gloss_mode','both')">音标+释义</button>
+          <button class="${glossMode==='ipa'?'active':''}" onclick="saveSchemaOverride('${esc(s.id)}','gloss_mode','ipa')">仅音标</button>
+          <button class="${glossMode==='off'?'active':''}" onclick="saveSchemaOverride('${esc(s.id)}','gloss_mode','off')">关闭</button>
+        </div>
       </div>` : ''}
     </div>` : ''}
 

@@ -455,6 +455,11 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
       first_k = false;
       os << "\"tone_trigger\":" << JsonStr(*sp.tone_trigger);
     }
+    if (sp.gloss_mode.has_value()) {
+      if (!first_k) os << ",";
+      first_k = false;
+      os << "\"gloss_mode\":" << JsonStr(*sp.gloss_mode);
+    }
     os << "}";
   }
   os << "}},";
@@ -501,6 +506,7 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     os << "\"support_note\":" << JsonStrW(s.meta.support_note) << ",";
     os << "\"has_table\":" << (s.meta.has_table ? "true" : "false") << ",";
     os << "\"has_tones\":" << (s.meta.has_tones ? "true" : "false") << ",";
+    os << "\"has_gloss\":" << (s.meta.has_gloss ? "true" : "false") << ",";
     os << "\"table_auto_select\":" << (s.meta.table_auto_select ? "true" : "false") << ",";
     os << "\"table_completion\":" << (s.meta.table_completion ? "true" : "false") << ",";
     os << "\"table_auto_space\":" << (s.meta.table_auto_space ? "true" : "false") << ",";
@@ -622,6 +628,9 @@ void ApplyConfigFromJson(const std::string& user_dir, const JVal& jc) {
       }
       if (const auto* v = obj.Find("tone_trigger"); v && v->kind == JVal::kStr) {
         sp.tone_trigger = v->str;
+      }
+      if (const auto* v = obj.Find("gloss_mode"); v && v->kind == JVal::kStr) {
+        sp.gloss_mode = v->str;
       }
       cfg.schemas[sid] = sp;
     }

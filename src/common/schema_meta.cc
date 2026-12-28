@@ -91,6 +91,12 @@ SchemaMeta LoadSchemaMeta(const std::string& schema_path) {
     }
   }
 
+  if (const toml::table* lx = doc["lexicon"].as_table()) {
+    if (auto v = (*lx)["gloss_file"].value<std::string>(); v && !v->empty()) {
+      meta.has_gloss = true;
+    }
+  }
+
   if (const toml::table* table = doc["table"].as_table()) {
     meta.has_table = true;
     if (auto v = (*table)["auto_select"].value<bool>()) meta.table_auto_select = *v;

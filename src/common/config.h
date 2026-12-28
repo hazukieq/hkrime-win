@@ -50,6 +50,7 @@ struct SchemaPrefs {
   std::optional<bool> typo_corrections;
   std::optional<std::string> tone_display_mode;
   std::optional<std::string> tone_trigger;
+  std::optional<std::string> gloss_mode;
 };
 
 struct AppConfig {
