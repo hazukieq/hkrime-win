@@ -82,9 +82,9 @@ bool CandidateWindow::Create(HINSTANCE hinst) {
   dw_factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                 12.0f, L"en-US", &fmt_index_);
-  dw_factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+  dw_factory_->CreateTextFormat(L"Cambria", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                11.5f, L"en-US", &fmt_comment_);
+                                12.0f, L"en-US", &fmt_comment_);
   dw_factory_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                 10.5f, L"zh-CN", &fmt_hint_);
