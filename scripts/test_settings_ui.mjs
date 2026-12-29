@@ -243,8 +243,8 @@ function makeMockState(overrides = {}) {
     is_custom_user_dir: false,
     model_count: 2,
     models_list: [
-      { id: 'hakka.klm', title: '客语文法模型', size: '1.2 MB' },
-      { id: 'zh-hans.klm', title: '通用汉语文法模型', size: '14.0 MB' },
+      { id: 'zh-hans.klm', title: '通用汉语文法模型', size: '18.2 MB' },
+      { id: 'zh-hans_tlm.bin', title: '通用汉语神经模型', size: '7.6 MB' },
     ],
     config: {
       traditional: false,
@@ -252,6 +252,7 @@ function makeMockState(overrides = {}) {
       kaomoji: true,
       custom_phrase: true,
       english_mix: true,
+      predict_mode: 'off',
       quick_menu: true,
       grammar: true,
       neural_lm: true,
@@ -587,18 +588,35 @@ async function runHeadlessUiTests() {
     assert.ok(themePosts.some(m => m.action === 'refreshThemes'));
     assert.ok(themePosts.some(m => m.action === 'openThemesDir'));
 
-    // 4.7 Onboarding page: progress & toast native messages
+    // 4.7 Onboarding page: progress & toast native messages + saveLastPage memory
+    await clearPosts();
     await cdp.eval(`document.querySelectorAll('#nav .nav-item')[4].click(); true;`);
+    assert.ok(
+      (await getPosts()).some(m => m.action === 'saveLastPage' && m.page === 4),
+      'Switching nav tab should persist last page via saveLastPage'
+    );
     await cdp.eval(`
-      window.__emitNative({ type: 'progress', status: '正在下载 客语文法模型…', progress: 0.5 });
+      window.__emitNative({ type: 'progress', status: '正在下载 通用汉语文法模型…', progress: 0.5 });
       window.__emitNative({ type: 'toast', text: '跨设备词库同步完成' });
       true;
     `);
     const obText = await cdp.eval(`document.getElementById('main').innerText`);
-    assert.ok(obText.includes('正在下载 客语文法模型'), 'Progress status not displayed');
+    assert.ok(obText.includes('正在下载 通用汉语文法模型'), 'Progress status not displayed');
     const toastText = await cdp.eval(`document.getElementById('toast').innerText`);
     assert.ok(toastText.includes('跨设备词库同步完成'), 'Toast message not displayed');
     await cdp.eval(`window.__emitNative({ type: 'progress', status: '', progress: 0 }); true;`);
+
+    // 4.7b General page: 3-way predict_mode control
+    await clearPosts();
+    await cdp.eval(`document.querySelectorAll('#nav .nav-item')[0].click(); true;`);
+    await cdp.eval(`
+      Array.from(document.querySelectorAll('#main .seg button'))
+        .find(b => b.textContent.trim() === 'Tab 触发').click(); true;
+    `);
+    assert.ok(
+      (await getPosts()).some(m => m.action === 'saveConfig' && m.config?.predict_mode === 'tab'),
+      'Clicking Tab 触发 should save predict_mode=tab'
+    );
 
     // 4.8 About page -> Wiki detail -> openUrl -> back
     await cdp.eval(`document.querySelectorAll('#nav .nav-item')[5].click(); true;`);

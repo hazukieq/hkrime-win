@@ -752,6 +752,7 @@ bool HkrimeTextService::ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* 
     else if (vk == VK_OEM_6) *out_keyval = ']';
     else if (vk == 'P' && !shift) *out_keyval = 'p';
     else if (vk >= '1' && vk <= '9' && !shift) *out_keyval = static_cast<uint32_t>(vk);
+    else if (vk >= 'A' && vk <= 'Z' && !shift) *out_keyval = static_cast<uint32_t>(vk - 'A' + 'a');
     else *out_keyval = 0;
     return true;
   }
@@ -775,6 +776,8 @@ bool HkrimeTextService::ShouldEatKey(WPARAM vk, uint32_t* out_keyval, uint32_t* 
   }
   if (composing_) {
     if (vk == VK_SPACE) { *out_keyval = ' '; return true; }
+    if (vk == VK_TAB && !shift) { *out_keyval = 0xFF09u; return true; }
+    if (vk == VK_F2 && !shift) { *out_keyval = 0xFFBFu; return true; }
     if (vk == VK_BACK) { *out_keyval = 0xFF08u; return true; }
     if (vk == VK_RETURN) { *out_keyval = 0xFF0Du; return true; }
     if (vk == VK_ESCAPE) { *out_keyval = 0xFF1Bu; return true; }

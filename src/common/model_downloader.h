@@ -18,24 +18,15 @@ struct PublicModelSpec {
 };
 
 // Same public models & SHA-256 checksums as hkrime-setup (hosted in hazukieq/hkrime-model).
-inline constexpr PublicModelSpec kPublicModels[4] = {
-    {
-        "hakka.klm",
-        L"客语文法模型",
-        L"客",
-        0x2E9E6Bu,
-        L"1.2 MB",
-        L"https://github.com/hazukieq/hkrime-model/releases/latest/download/hakka.klm",
-        "d68d88f5ef47d7b680efdb3dc445bd359e6479aa9610433a45a42cf5e5d2dc5a",
-    },
+inline constexpr PublicModelSpec kPublicModels[3] = {
     {
         "zh-hans.klm",
         L"通用汉语文法模型",
         L"汉",
         0xE05A47u,
-        L"14 MB",
+        L"18.2 MB",
         L"https://github.com/hazukieq/hkrime-model/releases/latest/download/zh-hans.klm",
-        "d5705a8f8efa41733f75ec4a61ee76331ca634150ff01ff5c3c5892a2b84ffbf",
+        "ad5888f183c862b535016408a8359fb035ce612f178d4c55649e3c993be34a07",
     },
     {
         "zh-hans_tlm.bin",
@@ -44,7 +35,7 @@ inline constexpr PublicModelSpec kPublicModels[4] = {
         0x3B82F6u,
         L"7.6 MB",
         L"https://github.com/hazukieq/hkrime-model/releases/latest/download/zh-hans_tlm.bin",
-        "7897296ff99223eb3bd5524262eb129de7037739cc9004284d741b772ec457ec",
+        "6cb577e9dae7e91ff0ebb3be026f78962ac35016f36dfb415d3fd9618fd4219a",
     },
     {
         "hkhw.bin",

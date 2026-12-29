@@ -726,6 +726,13 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
     if (auto v = (*inp)["kaomoji"].value<bool>()) cfg.kaomoji = *v;
     if (auto v = (*inp)["custom_phrase"].value<bool>()) cfg.custom_phrase = *v;
     if (auto v = (*inp)["english_mix"].value<bool>()) cfg.english_mix = *v;
+    const bool legacy_predict = (*inp)["predict"].value<bool>().value_or(false);
+    if (auto v = (*inp)["predict_mode"].value<std::string>();
+        v && (*v == "off" || *v == "tab" || *v == "auto")) {
+      cfg.predict_mode = *v;
+    } else {
+      cfg.predict_mode = legacy_predict ? "auto" : "off";
+    }
     if (auto v = (*inp)["auto_space"].value<bool>()) cfg.auto_space = *v;
     if (auto v = (*inp)["show_tone"].value<bool>()) cfg.show_tone = *v;
     if (auto v = (*inp)["tone_display_mode"].value<std::string>()) cfg.tone_display_mode = *v;
@@ -741,6 +748,31 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
   if (const auto* syn = doc["sync"].as_table()) {
     if (auto v = (*syn)["dir"].value<std::string>()) cfg.sync_dir = *v;
     if (auto v = (*syn)["device_id"].value<std::string>()) cfg.device_id = *v;
+  }
+  if (const auto* fp = doc["footer_plugin"].as_table()) {
+    if (auto v = (*fp)["enabled"].value<bool>()) cfg.footer_plugin.enabled = *v;
+    if (auto v = (*fp)["endpoint"].value<std::string>()) cfg.footer_plugin.endpoint = *v;
+    if (auto v = (*fp)["trigger_key"].value<std::string>();
+        v && (*v == "tab" || *v == "f2")) {
+      cfg.footer_plugin.trigger_key = *v;
+    }
+    if (auto v = (*fp)["timeout_ms"].value<int64_t>()) {
+      cfg.footer_plugin.timeout_ms = static_cast<int>(std::clamp<int64_t>(*v, 200, 10000));
+    }
+    if (auto v = (*fp)["allow_commit"].value<bool>()) cfg.footer_plugin.allow_commit = *v;
+  }
+  {
+    char env_buf[512] = {};
+    DWORD n = ::GetEnvironmentVariableA("HKRIME_FOOTER_PLUGIN_PIPE", env_buf, sizeof(env_buf));
+    if (n > 0 && n < sizeof(env_buf)) {
+      cfg.footer_plugin.enabled = true;
+      cfg.footer_plugin.endpoint = std::string(env_buf, n);
+    }
+    n = ::GetEnvironmentVariableA("HKRIME_FOOTER_PLUGIN_ALLOW_COMMIT", env_buf, sizeof(env_buf));
+    if (n > 0 && n < sizeof(env_buf)) {
+      const std::string val(env_buf, n);
+      if (val == "1" || val == "true") cfg.footer_plugin.allow_commit = true;
+    }
   }
 
   const toml::table st = ParseTomlFile(dir / "state.toml");
@@ -769,6 +801,11 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
   os << "kaomoji = " << (cfg.kaomoji ? "true" : "false") << "\n";
   os << "custom_phrase = " << (cfg.custom_phrase ? "true" : "false") << "\n";
   os << "english_mix = " << (cfg.english_mix ? "true" : "false") << "\n";
+  const std::string pm = (cfg.predict_mode == "auto" || cfg.predict_mode == "tab")
+                             ? cfg.predict_mode
+                             : "off";
+  os << "predict_mode = \"" << pm << "\"\n";
+  os << "predict = " << (pm == "auto" ? "true" : "false") << "\n";
   os << "auto_space = " << (cfg.auto_space ? "true" : "false") << "\n";
   os << "show_tone = " << (cfg.show_tone ? "true" : "false") << "\n";
   if (!cfg.tone_display_mode.empty()) {
@@ -791,6 +828,18 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
       os << "device_id = \"" << EscapeToml(cfg.device_id) << "\"\n";
     }
   }
+  if (cfg.footer_plugin.enabled || !cfg.footer_plugin.endpoint.empty() ||
+      cfg.footer_plugin.allow_commit || cfg.footer_plugin.trigger_key != "tab" ||
+      cfg.footer_plugin.timeout_ms != 2500) {
+    os << "\n[footer_plugin]\n";
+    os << "enabled = " << (cfg.footer_plugin.enabled ? "true" : "false") << "\n";
+    if (!cfg.footer_plugin.endpoint.empty()) {
+      os << "endpoint = \"" << EscapeToml(cfg.footer_plugin.endpoint) << "\"\n";
+    }
+    os << "trigger_key = \"" << EscapeToml(cfg.footer_plugin.trigger_key) << "\"\n";
+    os << "timeout_ms = " << std::clamp(cfg.footer_plugin.timeout_ms, 200, 10000) << "\n";
+    os << "allow_commit = " << (cfg.footer_plugin.allow_commit ? "true" : "false") << "\n";
+  }
 
   os << "\n[schemas]\n";
   os << "enabled = [";
@@ -806,7 +855,8 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
         !sp.auto_space.has_value() && !sp.fuzzy_mn.has_value() &&
         !sp.fuzzy_pt.has_value() && !sp.fuzzy_nng.has_value() &&
         !sp.typo_corrections.has_value() &&
-        !sp.tone_display_mode.has_value() && !sp.tone_trigger.has_value()) {
+        !sp.tone_display_mode.has_value() && !sp.tone_trigger.has_value() &&
+        !sp.gloss_mode.has_value()) {
       continue;
     }
     os << "\n[schemas.overrides.\"" << EscapeToml(id) << "\"]\n";
@@ -904,13 +954,14 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
                         HK_FLAG_NEURAL_LEARNING | HK_FLAG_PERSONAL_CORPUS |
                         HK_FLAG_TRADITIONAL | HK_FLAG_EMOJI | HK_FLAG_KAOMOJI |
                         HK_FLAG_CUSTOM_PHRASE | HK_FLAG_ENGLISH_MIX | HK_FLAG_SHOW_TONE |
-                        HK_FLAG_AUTO_SPACE | HK_FLAG_PRIVATE_MODE;
+                        HK_FLAG_AUTO_SPACE | HK_FLAG_PREDICT | HK_FLAG_PRIVATE_MODE;
   uint32_t flags = 0;
   if (cfg.traditional) flags |= HK_FLAG_TRADITIONAL;
   if (cfg.emoji) flags |= HK_FLAG_EMOJI;
   if (cfg.kaomoji) flags |= HK_FLAG_KAOMOJI;
   if (cfg.custom_phrase) flags |= HK_FLAG_CUSTOM_PHRASE;
   if (cfg.english_mix) flags |= HK_FLAG_ENGLISH_MIX;
+  if (cfg.predict_mode == "auto") flags |= HK_FLAG_PREDICT;
   if (sp.auto_space.value_or(cfg.auto_space)) flags |= HK_FLAG_AUTO_SPACE;
   const std::string tone_mode = sp.tone_display_mode.value_or(cfg.tone_display_mode);
   const std::string tone_trig = sp.tone_trigger.value_or(cfg.tone_trigger);
@@ -920,7 +971,7 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
   if (sentence) {
     if (grammar) flags |= HK_FLAG_GRAMMAR;
     if (cfg.neural_lm) {
-      flags |= HK_FLAG_NEURAL_LM | HK_FLAG_NEURAL_LEARNING | HK_FLAG_PERSONAL_CORPUS;
+      flags |= HK_FLAG_NEURAL_LM | HK_FLAG_NEURAL_LEARNING;
     }
   }
   hk_session_set_flags(session, mask, flags);

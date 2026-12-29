@@ -53,6 +53,14 @@ struct SchemaPrefs {
   std::optional<std::string> gloss_mode;
 };
 
+struct FooterPluginConfig {
+  bool enabled = false;
+  std::string endpoint;  // Named pipe name (default "\\\\.\\pipe\\hkrime-footer-plugin" when bare/empty)
+  std::string trigger_key = "tab";  // "tab" | "f2"
+  int timeout_ms = 2500;            // 200..10000
+  bool allow_commit = false;
+};
+
 struct AppConfig {
   // [style]
   std::string color_scheme = "default";
@@ -74,6 +82,7 @@ struct AppConfig {
   bool kaomoji = true;  // ywz
   bool custom_phrase = true;
   bool english_mix = true;
+  std::string predict_mode = "off";  // "off" | "tab" | "auto"
   bool auto_space = true;
   bool show_tone = true;
   std::string tone_display_mode;  // "" (schema default) | "vowel" | "suffix" | "off"
@@ -85,6 +94,9 @@ struct AppConfig {
   bool fuzzy_pt = false;
   bool fuzzy_nng = false;
   bool typo_corrections = false;
+
+  // [footer_plugin]
+  FooterPluginConfig footer_plugin;
 
   // [schemas.<id>]
   std::map<std::string, SchemaPrefs> schemas;

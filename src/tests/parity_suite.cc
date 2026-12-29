@@ -264,7 +264,7 @@ class IsolatedServer {
       init_cfg.comment_mode = "auto";
       init_cfg.quick_menu = true;
       init_cfg.enabled_schemas = {
-          "hakka", "hakka_general", "hakka_tone", "rime_ice",
+          "hakka", "hakka_tone", "rime_ice",
           "double_pinyin_flypy", "stroke", "wubi86", "ipa_yunlong", "radical_pinyin"};
       CHECK(hkrime::win::SaveAppConfig(profile_dir_.string(), init_cfg),
             "save initial isolated config.toml");
@@ -441,11 +441,10 @@ void TestColdStart(IsolatedServer& srv) {
 }
 
 void TestSevenSchemasParity(IsolatedServer& srv) {
-  // Exact shared matrix from hkrime-validation/scenarios/commits.json + hakka_general / hakka_tone.
+  // Exact shared matrix from hkrime-validation/scenarios/commits.json + hakka_tone.
   struct Case { const char* schema; const char* code; const char* target; };
   const std::vector<Case> cases = {
       {"hakka", "dit", "的"},
-      {"hakka_general", "dit", "的"},
       {"hakka_tone", "dit", "的"},
       {"rime_ice", "nihao", "你好"},
       {"double_pinyin_flypy", "nihc", "你好"},
@@ -789,7 +788,7 @@ void TestDeployAndRebuild(IsolatedServer& srv) {
 void TestIdleEvictionAndMemory(IsolatedServer& srv) {
   srv.FocusIn();
   const std::vector<std::pair<std::string, std::string>> rotation = {
-      {"hakka_general", "ngair"},
+      {"hakka", "ngair"},
       {"rime_ice", "nihao"},
       {"double_pinyin_flypy", "nihc"},
       {"wubi86", "gg"},
@@ -802,7 +801,7 @@ void TestIdleEvictionAndMemory(IsolatedServer& srv) {
       srv.TypeCode(code);
       srv.Key(' ');
     }
-    srv.SwitchSchema("hakka_general");
+    srv.SwitchSchema("hakka");
     // Wait past HKRIME_IDLE_TTL_MS (800ms) for WM_TIMER idle eviction to run.
     ::Sleep(1100);
     round_kib.push_back(ProcessPrivateBytesKiB(srv.process_handle()));

@@ -22,6 +22,7 @@
 #include "common/symbol_repo.h"
 #include "hkrime/core_c_api.h"
 #include "server/candidate_window.h"
+#include "server/footer_plugin.h"
 #include "server/handwriting_window.h"
 #include "server/pipe_security.h"
 #include "server/tool_panel_window.h"
@@ -208,6 +209,12 @@ std::wstring InlineModeLabel(const hkrime::win::AppConfig& cfg) {
   return cfg.preedit_style == "composition" ? L"拼音" : L"首选词";
 }
 
+std::wstring PredictModeLabel(const std::string& mode) {
+  if (mode == "auto") return L"自动弹窗";
+  if (mode == "tab") return L"Tab 触发";
+  return L"关闭";
+}
+
 struct HwCandidateView {
   std::wstring text;
   std::wstring reading;
@@ -231,6 +238,21 @@ struct ServerState {
   uint32_t last_total_cands = 0;
   bool last_has_more = false;
   RECT last_caret{200, 200, 202, 224};
+
+  // Extended current-page dynamic candidate insertion & RFC-0003 async footer plugin state.
+  uint64_t plugin_gen = 0;
+  bool plugin_pending = false;
+  std::string plugin_badge;
+  std::string plugin_text;
+  std::string plugin_commit_text;
+  std::vector<std::string> plugin_suggestions;
+  uint32_t ext_normal_shown = 0;
+  uint32_t ext_shown = 0;
+
+  // Post-commit Smart Compose popup state (active only when predict_mode == "auto").
+  bool predict_active = false;
+  std::vector<std::string> predict_items;
+  uint32_t predict_cursor = 0;
 
   hkrime::win::PanelKind active_panel = hkrime::win::PanelKind::kNone;
 
@@ -498,11 +520,180 @@ std::vector<hkrime::win::ClipboardEntry> CurrentClipboardEntries(ServerState& st
 int MenuRowCount(ServerState& st) {
   switch (static_cast<MenuTab>(st.menu_tab)) {
     case MenuTab::kSchema: return static_cast<int>(GetMenuSchemaRows(st.engine, st.cfg).size());
-    case MenuTab::kSwitch: return 8;
+    case MenuTab::kSwitch: return 9;
     case MenuTab::kTheme: return static_cast<int>(GetMenuThemeRows(st.user_dir).size());
     case MenuTab::kGuide: return static_cast<int>(GetMenuGuideRows().size());
   }
   return 0;
+}
+
+void ClearPluginStateLocked(ServerState& st) {
+  ++st.plugin_gen;
+  st.plugin_pending = false;
+  st.plugin_badge.clear();
+  st.plugin_text.clear();
+  st.plugin_commit_text.clear();
+  st.plugin_suggestions.clear();
+  st.ext_normal_shown = 0;
+  st.ext_shown = 0;
+}
+
+void ClearPredictStateLocked(ServerState& st) {
+  st.predict_active = false;
+  st.predict_items.clear();
+  st.predict_cursor = 0;
+}
+
+hkrime::win::CandidateUiState BuildPredictUi(ServerState& st) {
+  hkrime::win::CandidateUiState ui;
+  if (!st.predict_active || st.predict_items.empty()) return ui;
+  ui.visible = true;
+  ui.panel = hkrime::win::PanelKind::kNone;
+  ui.horizontal = st.cfg.horizontal;
+  ui.comment_mode = st.cfg.comment_mode;
+  ui.palette = hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
+  ui.caret_rect = st.last_caret;
+  ui.preedit = L"续词联想";
+  ui.footer_hint = L"1-9 / Space 选词 · Tab / 方向键切换 · Backspace / Esc 关闭";
+  for (const auto& s : st.predict_items) {
+    hkrime::win::CandidateDisplayItem item;
+    item.text = Utf8ToWide(s);
+    item.badge = L"联想";
+    ui.items.push_back(std::move(item));
+  }
+  st.predict_cursor = std::min<uint32_t>(
+      st.predict_cursor, static_cast<uint32_t>(st.predict_items.size() - 1));
+  ui.highlighted = static_cast<int>(st.predict_cursor);
+  return ui;
+}
+
+bool TryTriggerAutoPredictLocked(ServerState& st, uint32_t page_size,
+                                 hkrime::win::CandidateUiState* out_ui) {
+  ClearPredictStateLocked(st);
+  if (!st.sess || st.cfg.predict_mode != "auto" || st.private_mode) return false;
+  if ((hk_session_get_flags(st.sess) & HK_FLAG_PREDICT) == 0) return false;
+  const char* items[5] = {};
+  const uint32_t max_n = std::clamp<uint32_t>(page_size, 1u, 5u);
+  const uint32_t n = hk_session_predict(st.sess, items, max_n);
+  if (n == 0) return false;
+  st.predict_active = true;
+  st.predict_cursor = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    if (items[i] && *items[i]) st.predict_items.emplace_back(items[i]);
+  }
+  if (st.predict_items.empty()) {
+    st.predict_active = false;
+    return false;
+  }
+  if (out_ui) *out_ui = BuildPredictUi(st);
+  return true;
+}
+
+hkrime::win::CandidateUiState BuildComposingUiLocked(ServerState& st,
+                                                     const HkSnapshot* snap,
+                                                     uint32_t page_size,
+                                                     std::string* out_preedit) {
+  hkrime::win::CandidateUiState ui;
+  st.ext_normal_shown = 0;
+  st.ext_shown = 0;
+  if (!snap) return ui;
+
+  const std::string raw_pre = snap->preedit ? snap->preedit : "";
+  const bool now_composing = !raw_pre.empty() || snap->num_candidates > 0;
+  if (!now_composing) return ui;
+
+  const auto slice = hkrime::win::policy::SlicePage(
+      snap->num_candidates, page_size, st.page, st.cursor_in_page, snap->has_more);
+  const uint32_t normal_shown =
+      (slice.end_exclusive > slice.start_index) ? (slice.end_exclusive - slice.start_index) : 0u;
+  const uint32_t avail_ext =
+      (!st.plugin_suggestions.empty() && normal_shown < 9u)
+          ? std::min<uint32_t>(static_cast<uint32_t>(st.plugin_suggestions.size()), 9u - normal_shown)
+          : 0u;
+  st.ext_normal_shown = normal_shown;
+  st.ext_shown = avail_ext;
+  const uint32_t total_slots = normal_shown + avail_ext;
+  const uint32_t clamped_cursor =
+      total_slots > 0 ? std::min<uint32_t>(st.cursor_in_page, total_slots - 1) : 0u;
+  st.cursor_in_page = clamped_cursor;
+
+  const uint32_t active_idx =
+      (normal_shown > 0)
+          ? (slice.start_index + (clamped_cursor < normal_shown ? clamped_cursor : 0u))
+          : 0u;
+  const char* active_comp_pre =
+      (snap->num_candidates > 0) ? hk_session_candidate_preedit(st.sess, active_idx, false) : nullptr;
+  const std::string display_comp_pre =
+      (active_comp_pre && *active_comp_pre) ? active_comp_pre : raw_pre;
+
+  if (out_preedit && st.cfg.inline_preedit) {
+    if (st.cfg.preedit_style == "preview" && snap->num_candidates > 0) {
+      if (avail_ext > 0 && clamped_cursor >= normal_shown) {
+        *out_preedit = st.plugin_suggestions[clamped_cursor - normal_shown];
+      } else {
+        const char* active_prev_pre = hk_session_candidate_preedit(st.sess, active_idx, true);
+        *out_preedit = (active_prev_pre && *active_prev_pre)
+                           ? active_prev_pre
+                           : (snap->candidates[0].display_text ? snap->candidates[0].display_text
+                                                               : raw_pre);
+      }
+    } else {
+      *out_preedit = display_comp_pre;
+    }
+  }
+
+  ui.visible = (st.active_panel == hkrime::win::PanelKind::kNone);
+  ui.panel = hkrime::win::PanelKind::kNone;
+  ui.horizontal = st.cfg.horizontal;
+  ui.comment_mode = st.cfg.comment_mode;
+  ui.palette = hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
+  ui.preedit = Utf8ToWide(display_comp_pre);
+  ui.caret_rect = st.last_caret;
+
+  if (st.plugin_pending) {
+    ui.footer_hint = L"插件查询中…";
+  } else if (!st.plugin_text.empty()) {
+    std::string hint;
+    if (!st.plugin_badge.empty()) hint = "[" + st.plugin_badge + "] ";
+    hint += st.plugin_text;
+    ui.footer_hint = Utf8ToWide(hint);
+  } else if (snap->num_candidates > 0) {
+    const char* active_gloss = hk_session_candidate_gloss(st.sess, active_idx);
+    if (active_gloss && *active_gloss) {
+      ui.footer_hint = Utf8ToWide(active_gloss);
+    }
+  }
+
+  const uint32_t page_count =
+      snap->num_candidates == 0 ? 1 : (snap->num_candidates + page_size - 1) / page_size;
+  if (page_count > 1) {
+    ui.page_label = L"‹ " + std::to_wstring(slice.page_no + 1) + L"/" +
+                    std::to_wstring(page_count) + L" ›";
+  }
+
+  for (uint32_t i = slice.start_index; i < slice.end_exclusive; ++i) {
+    hkrime::win::CandidateDisplayItem item;
+    const char* raw_disp = snap->candidates[i].display_text;
+    if (raw_disp) item.text = Utf8ToWide(raw_disp);
+    const char* raw_cmt = (snap->candidates[i].comment && *snap->candidates[i].comment)
+                              ? snap->candidates[i].comment
+                              : ((snap->candidates[i].reading && *snap->candidates[i].reading)
+                                     ? snap->candidates[i].reading
+                                     : nullptr);
+    if (raw_cmt && (!raw_disp || std::strcmp(raw_cmt, raw_disp) != 0)) {
+      item.comment = Utf8ToWide(raw_cmt);
+    }
+    ui.items.push_back(std::move(item));
+  }
+  const std::wstring ext_badge = st.plugin_badge.empty() ? L"扩展" : Utf8ToWide(st.plugin_badge);
+  for (uint32_t i = 0; i < avail_ext; ++i) {
+    hkrime::win::CandidateDisplayItem item;
+    item.text = Utf8ToWide(st.plugin_suggestions[i]);
+    item.badge = ext_badge;
+    ui.items.push_back(std::move(item));
+  }
+  ui.highlighted = static_cast<int>(clamped_cursor);
+  return ui;
 }
 
 std::wstring MenuDefaultHint(int tab) {
@@ -599,6 +790,7 @@ hkrime::win::CandidateUiState BuildPanelUi(ServerState& st) {
         add(std::wstring(st.cfg.emoji ? L"✓ Emoji 联想" : L"○ Emoji 联想"), L"切换");
         add(std::wstring(st.cfg.kaomoji ? L"✓ 颜文字联想" : L"○ 颜文字联想"), L"切换");
         add(std::wstring(st.cfg.english_mix ? L"✓ 中英混输" : L"○ 中英混输"), L"切换");
+        add(L"长句联想：" + PredictModeLabel(st.cfg.predict_mode), L"切换");
         add(std::wstring(L"候选窗排列：") + (st.cfg.horizontal ? L"横排" : L"竖排"), L"切换");
         add(L"每页候选数：" + std::to_wstring(st.cfg.page_size) + L" 个", L"+1");
         add(L"候选拼音提示：" + CommentModeLabel(st.cfg.comment_mode), L"切换");
@@ -710,20 +902,26 @@ void CycleSwitchRow(ServerState& st, int row) {
     case 1: st.cfg.emoji = !st.cfg.emoji; break;
     case 2: st.cfg.kaomoji = !st.cfg.kaomoji; break;
     case 3: st.cfg.english_mix = !st.cfg.english_mix; break;
-    case 4: st.cfg.horizontal = !st.cfg.horizontal; break;
-    case 5:
+    case 4:
+      if (st.cfg.predict_mode == "off") st.cfg.predict_mode = "tab";
+      else if (st.cfg.predict_mode == "tab") st.cfg.predict_mode = "auto";
+      else st.cfg.predict_mode = "off";
+      if (st.cfg.predict_mode != "auto") ClearPredictStateLocked(st);
+      break;
+    case 5: st.cfg.horizontal = !st.cfg.horizontal; break;
+    case 6:
       st.cfg.page_size = (std::clamp(st.cfg.page_size, 3, 9) >= 9)
                              ? 3
                              : std::clamp(st.cfg.page_size, 3, 9) + 1;
       st.page = 0;
       st.cursor_in_page = 0;
       break;
-    case 6:
+    case 7:
       if (st.cfg.comment_mode == "auto") st.cfg.comment_mode = "off";
       else if (st.cfg.comment_mode == "off") st.cfg.comment_mode = "show";
       else st.cfg.comment_mode = "auto";
       break;
-    case 7: {
+    case 8: {
       int idx = 0;
       if (!st.cfg.inline_preedit) idx = 2;
       else if (st.cfg.preedit_style == "composition") idx = 1;
@@ -1117,6 +1315,8 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             hk_session_editor_boundary(st.sess);
             st.active_client_id = 0;
             st.active_panel = hkrime::win::PanelKind::kNone;
+            ClearPluginStateLocked(st);
+            ClearPredictStateLocked(st);
             st.page = 0;
             st.cursor_in_page = 0;
             st.last_composing = false;
@@ -1140,6 +1340,8 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             hk_session_reset(st.sess);
             hk_session_editor_boundary(st.sess);
             st.active_panel = hkrime::win::PanelKind::kNone;
+            ClearPluginStateLocked(st);
+            ClearPredictStateLocked(st);
             st.page = 0;
             st.cursor_in_page = 0;
             st.last_composing = false;
@@ -1165,11 +1367,16 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           const bool composing = st.last_composing;
           const uint32_t total_cands = st.last_total_cands;
 
+          bool handled_ext_or_predict = false;
           if (op == hkrime::win::OpCode::kSelectCandidate) {
+            ClearPluginStateLocked(st);
+            ClearPredictStateLocked(st);
             handled = hk_session_select_candidate(st.sess, req.arg0);
             st.page = 0;
             st.cursor_in_page = 0;
           } else if (op == hkrime::win::OpCode::kSwitchSchema) {
+            ClearPluginStateLocked(st);
+            ClearPredictStateLocked(st);
             if (!payload.empty()) {
               if (hk_session_select_schema(st.sess, payload.c_str())) {
                 st.cfg.active_schema = payload;
@@ -1209,6 +1416,53 @@ void HandleClient(HANDLE pipe, ServerState& st) {
           } else if (op == hkrime::win::OpCode::kKeyEvent) {
             const uint32_t kv = req.arg0;
             const uint32_t mods = req.arg1;
+            const bool is_horiz = st.cfg.horizontal;
+
+            // 1. Post-commit Smart Compose popup (active only when predict_mode == "auto").
+            if (!composing && st.predict_active && !st.predict_items.empty()) {
+              const uint32_t n_pred = static_cast<uint32_t>(st.predict_items.size());
+              if (kv == 0xFF1Bu /* Esc */ || kv == 0xFF08u /* Backspace */) {
+                ClearPredictStateLocked(st);
+                ui = hkrime::win::CandidateUiState{};
+                handled = true;
+                handled_ext_or_predict = true;
+              } else if (mods == 0 &&
+                         ((is_horiz && kv == 0xFF53u) || (!is_horiz && kv == 0xFF54u) ||
+                          kv == 0xFF09u /* Tab */)) {
+                st.predict_cursor = (st.predict_cursor + 1u) % n_pred;
+                ui = BuildPredictUi(st);
+                panel_open = true;
+                handled = true;
+                handled_ext_or_predict = true;
+              } else if (mods == 0 &&
+                         ((is_horiz && kv == 0xFF51u) || (!is_horiz && kv == 0xFF52u))) {
+                st.predict_cursor = (st.predict_cursor + n_pred - 1u) % n_pred;
+                ui = BuildPredictUi(st);
+                panel_open = true;
+                handled = true;
+                handled_ext_or_predict = true;
+              } else if (mods == 0 &&
+                         (kv == ' ' || kv == 0xFF0Du ||
+                          (kv >= '1' && kv <= '9' && (kv - '1') < n_pred))) {
+                const uint32_t pick =
+                    (kv >= '1' && kv <= '9') ? (kv - '1') : std::min(st.predict_cursor, n_pred - 1u);
+                commit_text = st.predict_items[pick];
+                st.last_commit_ms = NowMs();
+                ClearPredictStateLocked(st);
+                if (TryTriggerAutoPredictLocked(st, page_size, &ui)) {
+                  panel_open = true;
+                } else {
+                  ui = hkrime::win::CandidateUiState{};
+                }
+                handled = true;
+                handled_ext_or_predict = true;
+              } else {
+                // Any other key dismisses predict popup and falls through to normal typing.
+                ClearPredictStateLocked(st);
+              }
+            }
+
+            if (!handled_ext_or_predict) {
             // Aligned with Android & IBus: immediate Backspace after a commit atomically
             // rolls back userdb, context, and neural cache, while passing BS to the editor.
             if (!composing && kv == 0xFF08u && st.last_commit_ms > 0) {
@@ -1219,7 +1473,6 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             if (!composing && kv != 0xFF08u) {
               st.last_commit_ms = 0;
             }
-            const bool is_horiz = st.cfg.horizontal;
             const auto slice = hkrime::win::policy::SlicePage(
                 total_cands, page_size, st.page, st.cursor_in_page, st.last_has_more);
 
@@ -1227,6 +1480,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             const bool is_delete_candidate = composing && kv == 0xFFFFu && (mods & 0x5u);
             const bool is_digit = composing && !awaiting_tone && kv >= '1' && kv <= '9' && mods == 0;
             const bool is_space = composing && !awaiting_tone && kv == ' ';
+            const bool is_enter = composing && !awaiting_tone && kv == 0xFF0Du && mods == 0;
             const bool next_page = composing && !awaiting_tone &&
                                    (kv == '=' || kv == ']' || kv == 0xFF56u ||
                                     (is_horiz ? kv == 0xFF54u : kv == 0xFF53u));
@@ -1238,7 +1492,114 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             const bool prev_cand = composing &&
                                    (is_horiz ? kv == 0xFF51u : kv == 0xFF52u);
 
-            if (is_delete_candidate) {
+            // Check built-in Smart Compose (predict_mode == "tab") or RFC-0003 Footer Plugin trigger.
+            bool trigger_handled = false;
+            if (composing && !awaiting_tone && mods == 0 && kv == 0xFF09u /* Tab */ &&
+                st.cfg.predict_mode == "tab") {
+              const uint32_t norm_idx =
+                  slice.start_index +
+                  (st.ext_shown > 0 && st.cursor_in_page >= st.ext_normal_shown ? 0u : st.cursor_in_page);
+              if (const HkSnapshot* cur = hk_session_snapshot(st.sess, norm_idx + 1)) {
+                if (norm_idx < cur->num_candidates && cur->candidates[norm_idx].raw_text &&
+                    cur->candidates[norm_idx].raw_text[0]) {
+                  const char* base_text = cur->candidates[norm_idx].raw_text;
+                  bool has_non_ascii = false;
+                  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(base_text);
+                       *p; ++p) {
+                    if (*p >= 0x80) { has_non_ascii = true; break; }
+                  }
+                  if (has_non_ascii) {
+                    const char* items[4] = {};
+                    const uint32_t n = hk_session_predict_for_text(st.sess, base_text, items, 3);
+                    if (n > 0) {
+                      st.plugin_pending = false;
+                      st.plugin_badge = "联想";
+                      st.plugin_text.clear();
+                      st.plugin_commit_text.clear();
+                      st.plugin_suggestions.clear();
+                      for (uint32_t i = 0; i < n && st.plugin_suggestions.size() < hkrime::win::kFooterPluginMaxSuggestions; ++i) {
+                        if (items[i] && *items[i]) {
+                          st.plugin_suggestions.push_back(std::string(base_text) + items[i]);
+                        }
+                      }
+                      if (!st.plugin_suggestions.empty()) {
+                        handled = true;
+                        trigger_handled = true;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            const bool is_plugin_trigger =
+                composing && !awaiting_tone && mods == 0 && st.cfg.footer_plugin.enabled &&
+                ((st.cfg.footer_plugin.trigger_key == "f2" && kv == 0xFFBFu) ||
+                 (st.cfg.footer_plugin.trigger_key != "f2" && kv == 0xFF09u));
+            if (!trigger_handled && is_plugin_trigger) {
+              const uint32_t norm_idx =
+                  slice.start_index +
+                  (st.ext_shown > 0 && st.cursor_in_page >= st.ext_normal_shown ? 0u : st.cursor_in_page);
+              if (const HkSnapshot* cur = hk_session_snapshot(st.sess, norm_idx + 1)) {
+                if (norm_idx < cur->num_candidates) {
+                  const HkCandidate& c = cur->candidates[norm_idx];
+                  HkCandidateContext ctx{};
+                  ctx.schema_id = cur->schema_id ? cur->schema_id : st.cfg.active_schema.c_str();
+                  ctx.raw_input = cur->raw_input ? cur->raw_input : "";
+                  ctx.preedit = cur->preedit ? cur->preedit : "";
+                  ctx.preceding_text = "";
+                  ctx.candidate_index = norm_idx;
+                  ctx.raw_text = c.raw_text ? c.raw_text : "";
+                  ctx.display_text = c.display_text ? c.display_text : "";
+                  ctx.reading = c.reading ? c.reading : "";
+
+                  const uint64_t gen = ++st.plugin_gen;
+                  st.plugin_pending = true;
+                  st.plugin_text.clear();
+                  st.plugin_suggestions.clear();
+                  ServerState* st_ptr = &st;
+                  hkrime::win::QueryFooterPluginAsync(
+                      st.cfg.footer_plugin.endpoint, st.cfg.footer_plugin.timeout_ms, gen, ctx,
+                      [st_ptr, page_size](hkrime::win::FooterPluginResult res) {
+                        hkrime::win::CandidateUiState async_ui;
+                        bool should_post = false;
+                        {
+                          std::lock_guard<std::mutex> lk(st_ptr->mu);
+                          if (res.generation != st_ptr->plugin_gen || !st_ptr->last_composing ||
+                              !st_ptr->sess) {
+                            return;
+                          }
+                          st_ptr->plugin_pending = false;
+                          if (res.ok) {
+                            st_ptr->plugin_badge = std::move(res.badge);
+                            st_ptr->plugin_text = std::move(res.text);
+                            st_ptr->plugin_commit_text =
+                                st_ptr->cfg.footer_plugin.allow_commit ? std::move(res.commit_text)
+                                                                       : std::string{};
+                            st_ptr->plugin_suggestions = std::move(res.suggestions);
+                            if (st_ptr->plugin_suggestions.empty() &&
+                                !st_ptr->plugin_commit_text.empty()) {
+                              st_ptr->plugin_suggestions.push_back(st_ptr->plugin_commit_text);
+                            }
+                          }
+                          if (const HkSnapshot* s2 =
+                                  hk_session_snapshot(st_ptr->sess, kMaxSnapshotCandidates)) {
+                            async_ui = BuildComposingUiLocked(*st_ptr, s2, page_size, nullptr);
+                            should_post = true;
+                          }
+                        }
+                        if (should_post) PostUiUpdate(*st_ptr, async_ui);
+                      });
+                  handled = true;
+                  trigger_handled = true;
+                }
+              }
+            }
+
+            if (trigger_handled) {
+              // Handled above; snapshot rebuild below renders updated Extended/footer UI.
+            } else if (is_delete_candidate) {
+              ClearPluginStateLocked(st);
               if (const HkSnapshot* cur = hk_session_snapshot(st.sess, kMaxSnapshotCandidates)) {
                 const uint32_t idx = slice.page_no * page_size + slice.highlighted_slot;
                 if (idx < cur->num_candidates) {
@@ -1253,21 +1614,52 @@ void HandleClient(HANDLE pipe, ServerState& st) {
               handled = true;
             } else if (is_digit) {
               const uint32_t slot = kv - '1';
-              const uint32_t pick = slice.page_no * page_size + slot;
-              if (slot < page_size && pick < total_cands) {
+              if (st.ext_shown > 0 && slot >= st.ext_normal_shown &&
+                  slot < st.ext_normal_shown + st.ext_shown) {
+                commit_text = st.plugin_suggestions[slot - st.ext_normal_shown];
+                st.last_commit_ms = NowMs();
+                hk_session_reset(st.sess);
+                ClearPluginStateLocked(st);
+                st.page = 0;
+                st.cursor_in_page = 0;
+                handled = true;
+              } else {
+                const uint32_t pick = slice.page_no * page_size + slot;
+                if (slot < page_size && pick < total_cands) {
+                  ClearPluginStateLocked(st);
+                  handled = hk_session_select_candidate(st.sess, pick);
+                  st.page = 0;
+                  st.cursor_in_page = 0;
+                }
+              }
+            } else if (is_space || (is_enter && st.ext_shown > 0 &&
+                                    st.cursor_in_page >= st.ext_normal_shown &&
+                                    st.cursor_in_page < st.ext_normal_shown + st.ext_shown)) {
+              if (st.ext_shown > 0 && st.cursor_in_page >= st.ext_normal_shown &&
+                  st.cursor_in_page < st.ext_normal_shown + st.ext_shown) {
+                commit_text = st.plugin_suggestions[st.cursor_in_page - st.ext_normal_shown];
+                st.last_commit_ms = NowMs();
+                hk_session_reset(st.sess);
+                ClearPluginStateLocked(st);
+                st.page = 0;
+                st.cursor_in_page = 0;
+                handled = true;
+              } else if (total_cands > 0) {
+                const uint32_t pick = slice.page_no * page_size + slice.highlighted_slot;
+                ClearPluginStateLocked(st);
                 handled = hk_session_select_candidate(st.sess, pick);
                 st.page = 0;
                 st.cursor_in_page = 0;
               }
-            } else if (is_space) {
-              if (total_cands > 0) {
-                const uint32_t pick = slice.page_no * page_size + slice.highlighted_slot;
-                handled = hk_session_select_candidate(st.sess, pick);
-              }
-              st.page = 0;
-              st.cursor_in_page = 0;
             } else if (next_cand || prev_cand) {
-              if (total_cands > 0) {
+              if (st.ext_shown > 0) {
+                const uint32_t total_slots = st.ext_normal_shown + st.ext_shown;
+                if (total_slots > 0) {
+                  st.cursor_in_page = prev_cand
+                                          ? (st.cursor_in_page + total_slots - 1u) % total_slots
+                                          : (st.cursor_in_page + 1u) % total_slots;
+                }
+              } else if (total_cands > 0) {
                 const auto moved = hkrime::win::policy::MoveHighlight(
                     total_cands, page_size, slice.page_no, slice.highlighted_slot,
                     prev_cand ? -1 : 1);
@@ -1276,10 +1668,12 @@ void HandleClient(HANDLE pipe, ServerState& st) {
               }
               handled = true;
             } else if (next_page) {
+              ClearPluginStateLocked(st);
               st.page = hkrime::win::policy::NextPage(total_cands, page_size, slice.page_no);
               st.cursor_in_page = 0;
               handled = true;
             } else if (prev_page) {
+              ClearPluginStateLocked(st);
               st.page = hkrime::win::policy::PrevPage(slice.page_no);
               st.cursor_in_page = 0;
               handled = true;
@@ -1296,18 +1690,21 @@ void HandleClient(HANDLE pipe, ServerState& st) {
                 }
               }
               if (!at_limit) {
+                ClearPluginStateLocked(st);
                 handled = hk_session_key_event(st.sess, kv, mods);
                 st.page = 0;
                 st.cursor_in_page = 0;
               }
             }
             }
+            }
           }
 
+          if (!handled_ext_or_predict) {
           if (const HkSnapshot* snap = hk_session_snapshot(st.sess, kMaxSnapshotCandidates)) {
-            if (snap->commit_text) {
+            if (snap->commit_text && snap->commit_text[0] && commit_text.empty()) {
               commit_text = snap->commit_text;
-              if (!commit_text.empty()) st.last_commit_ms = NowMs();
+              st.last_commit_ms = NowMs();
             }
             const std::string raw_pre = snap->preedit ? snap->preedit : "";
             const bool now_composing = !raw_pre.empty() || snap->num_candidates > 0;
@@ -1317,71 +1714,17 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             if (now_composing) resp.flags |= hkrime::win::kRespComposing;
             resp.candidate_count = snap->num_candidates;
 
-            const auto slice = hkrime::win::policy::SlicePage(
-                snap->num_candidates, page_size, st.page, st.cursor_in_page, snap->has_more);
-            const uint32_t active_idx =
-                (slice.end_exclusive > slice.start_index)
-                    ? (slice.start_index +
-                       std::min(st.cursor_in_page, slice.end_exclusive - slice.start_index - 1))
-                    : 0u;
-            const char* active_comp_pre =
-                (now_composing && snap->num_candidates > 0)
-                    ? hk_session_candidate_preedit(st.sess, active_idx, false)
-                    : nullptr;
-            const std::string display_comp_pre =
-                (active_comp_pre && *active_comp_pre) ? active_comp_pre : raw_pre;
-
-            if (now_composing && st.cfg.inline_preedit) {
-              if (st.cfg.preedit_style == "preview" && snap->num_candidates > 0) {
-                const char* active_prev_pre =
-                    hk_session_candidate_preedit(st.sess, active_idx, true);
-                preedit = (active_prev_pre && *active_prev_pre)
-                              ? active_prev_pre
-                              : (snap->candidates[0].display_text ? snap->candidates[0].display_text
-                                                                  : raw_pre);
+            if (now_composing) {
+              ui = BuildComposingUiLocked(st, snap, page_size, &preedit);
+            } else {
+              ClearPluginStateLocked(st);
+              if (!commit_text.empty() && TryTriggerAutoPredictLocked(st, page_size, &ui)) {
+                panel_open = true;
               } else {
-                preedit = display_comp_pre;
+                ui = hkrime::win::CandidateUiState{};
               }
             }
-
-            ui.visible = now_composing && st.active_panel == hkrime::win::PanelKind::kNone;
-            ui.panel = hkrime::win::PanelKind::kNone;
-            ui.horizontal = st.cfg.horizontal;
-            ui.comment_mode = st.cfg.comment_mode;
-            ui.palette = hkrime::win::ResolveThemePalette(st.cfg.color_scheme, st.cfg.color_mode);
-            ui.preedit = Utf8ToWide(display_comp_pre);
-            if (now_composing && snap->num_candidates > 0) {
-              const char* active_gloss = hk_session_candidate_gloss(st.sess, active_idx);
-              if (active_gloss && *active_gloss) {
-                ui.footer_hint = Utf8ToWide(active_gloss);
-              }
-            }
-            ui.caret_rect = st.last_caret;
-            const uint32_t page_count =
-                snap->num_candidates == 0
-                    ? 1
-                    : (snap->num_candidates + page_size - 1) / page_size;
-            if (page_count > 1) {
-              ui.page_label = L"‹ " + std::to_wstring(slice.page_no + 1) + L"/" +
-                              std::to_wstring(page_count) + L" ›";
-            }
-            for (uint32_t i = slice.start_index; i < slice.end_exclusive; ++i) {
-              hkrime::win::CandidateDisplayItem item;
-              const char* raw_disp = snap->candidates[i].display_text;
-              if (raw_disp) {
-                item.text = Utf8ToWide(raw_disp);
-              }
-              const char* raw_cmt = (snap->candidates[i].comment && *snap->candidates[i].comment)
-                                        ? snap->candidates[i].comment
-                                        : ((snap->candidates[i].reading && *snap->candidates[i].reading)
-                                               ? snap->candidates[i].reading
-                                               : nullptr);
-              if (raw_cmt && (!raw_disp || std::strcmp(raw_cmt, raw_disp) != 0)) {
-                item.comment = Utf8ToWide(raw_cmt);
-              }
-              ui.items.push_back(std::move(item));
-            }
-            ui.highlighted = static_cast<int>(slice.highlighted_slot);
+          }
           }
         }
       }
@@ -2041,9 +2384,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
       hkrime::win::InstallBundledDataToUserDir(st.user_dir);
       first_run_needed = true;
     } else if (!std::filesystem::is_regular_file(onboarded_flag, ec)) {
-      const bool has_hakka_klm = std::filesystem::is_regular_file(
-          std::filesystem::path(st.user_dir) / "models" / "hakka.klm", ec);
-      if (!has_hakka_klm || !hkrime::win::IsTsfRegistered()) {
+      const bool has_zh_klm = std::filesystem::is_regular_file(
+          std::filesystem::path(st.user_dir) / "models" / "zh-hans.klm", ec);
+      if (!has_zh_klm || !hkrime::win::IsTsfRegistered()) {
         first_run_needed = true;
       }
     }

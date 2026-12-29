@@ -354,10 +354,9 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
     for (const auto& mp : mpaths) {
       const std::string fname = mp.filename().string();
       std::wstring title = Utf8ToWide(fname);
-      if (fname == "hakka.klm") title = L"客语文法模型";
-      else if (fname == "zh-hans.klm") title = L"通用汉语文法模型";
-      else if (fname == "hakka_nlm.bin") title = L"客语神经模型";
+      if (fname == "zh-hans.klm") title = L"通用汉语文法模型";
       else if (fname == "zh-hans_tlm.bin") title = L"通用汉语神经模型";
+      else if (fname == "zh-hans_predict.bin") title = L"长句联想模型";
       else if (fname == "hkhw.bin") title = L"手写识别模型";
       const auto sz = std::filesystem::file_size(mp, ec);
       models_list.push_back({fname, std::move(title), FormatSize(sz)});
@@ -393,6 +392,7 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   os << "\"kaomoji\":" << (cfg.kaomoji ? "true" : "false") << ",";
   os << "\"custom_phrase\":" << (cfg.custom_phrase ? "true" : "false") << ",";
   os << "\"english_mix\":" << (cfg.english_mix ? "true" : "false") << ",";
+  os << "\"predict_mode\":" << JsonStr(cfg.predict_mode) << ",";
   os << "\"auto_space\":" << (cfg.auto_space ? "true" : "false") << ",";
   os << "\"show_tone\":" << (cfg.show_tone ? "true" : "false") << ",";
   os << "\"tone_display_mode\":" << JsonStr(cfg.tone_display_mode) << ",";
@@ -574,6 +574,10 @@ void ApplyConfigFromJson(const std::string& user_dir, const JVal& jc) {
   rd_bool("kaomoji", &cfg.kaomoji);
   rd_bool("custom_phrase", &cfg.custom_phrase);
   rd_bool("english_mix", &cfg.english_mix);
+  if (const auto* pm = jc.Find("predict_mode"); pm && pm->kind == JVal::kStr &&
+      (pm->str == "off" || pm->str == "tab" || pm->str == "auto")) {
+    cfg.predict_mode = pm->str;
+  }
   rd_bool("auto_space", &cfg.auto_space);
   rd_bool("show_tone", &cfg.show_tone);
   rd_str("tone_display_mode", &cfg.tone_display_mode);
@@ -740,8 +744,37 @@ struct AppState {
     const std::string& a = act->str;
 
     if (a == "ready") {
-      PostJson(BuildStateJson(user_dir, initial_page));
+      int open_page = initial_page;
+      if (open_page < 0) {
+        std::ifstream ifs(std::filesystem::path(Utf8ToWide(user_dir)) / L"setup_state.json",
+                          std::ios::binary);
+        if (ifs) {
+          std::string s((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+          JVal st;
+          JParser sp(s);
+          if (sp.Parse(&st) && st.kind == JVal::kObj) {
+            if (const auto* lp = st.Find("last_page"); lp && lp->kind == JVal::kNum) {
+              const int p = static_cast<int>(lp->num);
+              if (p >= 0 && p <= 5) open_page = p;
+            }
+          }
+        }
+      }
+      PostJson(BuildStateJson(user_dir, open_page));
       initial_page = -1;
+      return;
+    }
+    if (a == "saveLastPage") {
+      if (const auto* pv = root.Find("page"); pv && pv->kind == JVal::kNum) {
+        const int p = static_cast<int>(pv->num);
+        if (p >= 0 && p <= 5) {
+          std::error_code ec;
+          const std::filesystem::path dir(Utf8ToWide(user_dir));
+          std::filesystem::create_directories(dir, ec);
+          std::ofstream ofs(dir / L"setup_state.json", std::ios::binary | std::ios::trunc);
+          if (ofs) ofs << "{\"last_page\":" << p << "}\n";
+        }
+      }
       return;
     }
     if (a == "saveConfig") {

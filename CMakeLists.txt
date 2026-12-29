@@ -33,6 +33,7 @@ add_executable(HkrimeServer WIN32
   src/common/symbol_repo.cc
   src/server/main.cc
   src/server/candidate_window.cc
+  src/server/footer_plugin.cc
   src/server/handwriting_window.cc
   src/server/tool_panel_window.cc
   src/server/app.manifest

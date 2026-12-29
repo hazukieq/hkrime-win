@@ -280,6 +280,11 @@ bool InstallBundledDataToUserDir(const std::string& user_dir, std::wstring* out_
       return false;
     }
   }
+  const std::filesystem::path sp_src = src / "scoring_profile.toml";
+  if (std::filesystem::is_regular_file(sp_src, ec)) {
+    std::filesystem::copy_file(sp_src, dst / "scoring_profile.toml",
+                               std::filesystem::copy_options::overwrite_existing, ec);
+  }
   return true;
 }
 

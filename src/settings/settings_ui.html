@@ -500,10 +500,9 @@ const RESOURCE_BADGES = {
   rime_ice: ['拼', 'azure'],
   stroke: ['画', 'amber'],
   wubi86: ['五', 'mint'],
-  'hakka.klm': ['客', 'mint'],
   'zh-hans.klm': ['汉', 'coral'],
-  'hakka_nlm.bin': ['客', 'purple'],
   'zh-hans_tlm.bin': ['汉', 'azure'],
+  'zh-hans_predict.bin': ['联', 'purple'],
   'hkhw.bin': ['写', 'amber'],
 };
 
@@ -634,6 +633,8 @@ function renderNav() {
       detailSchemaId = null;
       wikiDetailOpen = false;
       openPopover = null;
+      try { localStorage.setItem('hkrime_last_page', String(curPage)); } catch {}
+      post('saveLastPage', { page: curPage });
       render();
     };
   });
@@ -733,6 +734,18 @@ function renderGeneral() {
         <div class="row-body"><div class="row-title">快捷菜单</div></div>
         <div class="example">Ctrl+Shift+/ · F4</div>
         <div class="switch ${c.quick_menu !== false ? 'on' : ''}"></div>
+      </div>
+      <div class="row" title="关闭 / 编码态按 Tab 动态插入候选 / 上屏后自动弹窗">
+        <div class="symbol-tile azure">联</div>
+        <div class="row-body">
+          <div class="row-title">长句联想</div>
+          <div class="row-desc">关闭 / 编码态按 Tab 插入 / 上屏后自动弹窗</div>
+        </div>
+        <div class="seg">
+          <button class="${(c.predict_mode||'off')==='off'?'active':''}" onclick="saveConfig({predict_mode:'off'})">关闭</button>
+          <button class="${c.predict_mode==='tab'?'active':''}" onclick="saveConfig({predict_mode:'tab'})">Tab 触发</button>
+          <button class="${c.predict_mode==='auto'?'active':''}" onclick="saveConfig({predict_mode:'auto'})">自动弹窗</button>
+        </div>
       </div>
     </div>
 
@@ -1294,12 +1307,12 @@ function renderWikiDetail() {
       ['系统托盘切换方案', '右键点击系统托盘 HKRIME 图标 →「切换方案」可直接单选切换全部已启用方案'],
     ]],
     ['多方案共用词库', [
-      ['高峰客语 & 通用版', 'hakka 与 hakka_general 共用同一份编译词典（hakka.hkdict）与用户词库（hakka.hkudb）'],
+      ['高峰客语 & 带调版', 'hakka 与 hakka_tone 共用同一份用户词库（hakka.hkudb）'],
       ['雾凇拼音 & 小鹤双拼', 'rime_ice 与 double_pinyin_flypy 共用同一份编译词典（rime_ice.hkdict）与用户词库（rime_ice.hkudb）'],
-      ['内置全 8 套方案', '支持高峰客语、高峰客语·通用、雾凇拼音、小鹤双拼、五笔86、五笔画、部件拆字、雲龍國際音標'],
+      ['内置多套方案', '支持高峰客语、高峰客语·带调、雾凇拼音、小鹤双拼、五笔86、五笔画、部件拆字、雲龍國際音標'],
     ]],
     ['离线模型与隐私', [
-      ['公开模型源', '引导页一键从 hazukieq/hkrime-model 下载并校验 SHA-256（hakka.klm、zh-hans.klm、zh-hans_tlm.bin、hkhw.bin）'],
+      ['公开模型源', '引导页一键从 hazukieq/hkrime-model 下载并校验 SHA-256（zh-hans.klm、zh-hans_tlm.bin、hkhw.bin）'],
       ['数据目录与备份', '用户配置与词库位于 %APPDATA%\\hkrime\\，换机只需备份 userdb\\*.hkudb 与 config.toml'],
     ]],
     ['常见问题排查', [
