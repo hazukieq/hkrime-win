@@ -268,7 +268,7 @@ bool InstallBundledDataToUserDir(const std::string& user_dir, std::wstring* out_
     return false;
   }
 
-  for (const char* sub : {"schemas", "dicts", "conv", "assoc", "translit", "ja_dicts"}) {
+  for (const char* sub : {"schemas", "dicts", "conv", "assoc", "translit", "ja_dicts", "models"}) {
     const std::filesystem::path s = src / sub;
     if (!std::filesystem::is_directory(s, ec)) continue;
     std::filesystem::copy(s, dst / sub,

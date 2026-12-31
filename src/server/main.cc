@@ -6,7 +6,9 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -34,6 +36,46 @@ constexpr wchar_t kTrayWndClass[] = L"HkrimeServerTrayHost";
 constexpr UINT kTrayIconId = 1;
 constexpr uint32_t kMaxSnapshotCandidates = 64u;
 constexpr size_t kMaxCodeLength = 48u;
+
+std::mutex g_log_mu;
+std::string g_log_dir;
+
+void WriteServerLogLine(int level, const char* tag, const char* msg) {
+  std::lock_guard<std::mutex> lk(g_log_mu);
+  if (g_log_dir.empty()) return;
+  SYSTEMTIME st{};
+  ::GetLocalTime(&st);
+  char fname[64];
+  std::snprintf(fname, sizeof(fname), "hkrime-win-%04u%02u%02u.log",
+                static_cast<unsigned>(st.wYear),
+                static_cast<unsigned>(st.wMonth),
+                static_cast<unsigned>(st.wDay));
+  const std::filesystem::path log_path = std::filesystem::path(g_log_dir) / fname;
+  std::ofstream out(log_path, std::ios::app);
+  if (!out.is_open()) return;
+  const char lvl = (level <= 0) ? 'D' : (level == 1) ? 'I' : (level == 2) ? 'W' : 'E';
+  char ts[32];
+  std::snprintf(ts, sizeof(ts), "%02u:%02u:%02u.%03u",
+                static_cast<unsigned>(st.wHour),
+                static_cast<unsigned>(st.wMinute),
+                static_cast<unsigned>(st.wSecond),
+                static_cast<unsigned>(st.wMilliseconds));
+  out << ts << " [" << lvl << "/" << (tag ? tag : "win") << "] "
+      << (msg ? msg : "") << "\n";
+}
+
+void InitServerFileLogger(const std::string& user_dir) {
+  std::error_code ec;
+  const std::filesystem::path logs_dir = std::filesystem::path(user_dir) / "logs";
+  std::filesystem::create_directories(logs_dir, ec);
+  {
+    std::lock_guard<std::mutex> lk(g_log_mu);
+    g_log_dir = logs_dir.string();
+  }
+  hk_set_log_level(1);  // Info and above
+  hk_set_log_callback(WriteServerLogLine);
+  WriteServerLogLine(1, "win", "HkrimeServer starting");
+}
 
 enum TrayMenuId : UINT {
   kMenuToggleAscii = 2000,
@@ -2423,6 +2465,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR cmdline, int) {
   st.wm_commit_ready = ::RegisterWindowMessageW(hkrime::win::kCommitReadyMessageName);
   st.wm_settings_refresh = ::RegisterWindowMessageW(hkrime::win::kSettingsRefreshMessageName);
   st.user_dir = ResolveUserDir();
+  InitServerFileLogger(st.user_dir);
 
   // First-run bootstrap: if user data directory has no schemas yet, copy bundled data/ next to exe.
   bool first_run_needed = false;
