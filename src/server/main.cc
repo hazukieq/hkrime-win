@@ -1525,8 +1525,9 @@ void HandleClient(HANDLE pipe, ServerState& st) {
             const bool next_page = composing && !awaiting_tone &&
                                    (kv == '=' || kv == ']' || kv == 0xFF56u ||
                                     (is_horiz ? kv == 0xFF54u : kv == 0xFF53u));
+            const bool minus_for_paging = (kv == '-' && !hk_session_uses_key(st.sess, '-'));
             const bool prev_page = composing && !awaiting_tone &&
-                                   (kv == '-' || kv == '[' || kv == 0xFF55u ||
+                                   (minus_for_paging || kv == '[' || kv == 0xFF55u ||
                                     (is_horiz ? kv == 0xFF52u : kv == 0xFF51u));
             const bool next_cand = composing &&
                                    (is_horiz ? kv == 0xFF53u : kv == 0xFF54u);
