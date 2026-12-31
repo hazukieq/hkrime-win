@@ -95,6 +95,15 @@ SchemaMeta LoadSchemaMeta(const std::string& schema_path) {
     if (auto v = (*lx)["gloss_file"].value<std::string>(); v && !v->empty()) {
       meta.has_gloss = true;
     }
+    if (auto* gms = (*lx)["grammar_models"].as_array(); gms && !gms->empty()) {
+      meta.has_grammar_model = true;
+    }
+    if (auto v = (*lx)["neural_model"].value<std::string>(); v && !v->empty()) {
+      meta.has_grammar_model = true;
+    }
+  }
+  if (doc["transliteration"].as_table() != nullptr) {
+    meta.has_transliteration = true;
   }
 
   if (const toml::table* table = doc["table"].as_table()) {
@@ -127,7 +136,8 @@ SchemaMeta LoadSchemaMeta(const std::string& schema_path) {
     }
   }
 
-  if (const toml::table* ph = doc["phonology"].as_table()) {
+  auto read_phono = [&](const toml::table* ph) {
+    if (!ph) return;
     meta.has_phonology = true;
     if (auto* tarr = (*ph)["tones"].as_array(); tarr && !tarr->empty()) {
       meta.has_tones = true;
@@ -142,6 +152,22 @@ SchemaMeta LoadSchemaMeta(const std::string& schema_path) {
     read_arr("multigraph_initials", meta.phonology_multigraph_initials);
     read_arr("codas", meta.phonology_codas);
     read_arr("suffix_only", meta.phonology_suffix_only);
+  };
+
+  if (const toml::table* ph = doc["phonology"].as_table()) {
+    read_phono(ph);
+  } else if (const toml::table* dp = doc["double_pinyin"].as_table()) {
+    // Double pinyin inherits phonology (codas / multigraph_initials) from base_phonology.
+    if (auto base_id = (*dp)["base_phonology"].value<std::string>(); base_id && !base_id->empty()) {
+      const std::filesystem::path base_path =
+          std::filesystem::path(schema_path).parent_path() / (*base_id + ".toml");
+      if (std::filesystem::is_regular_file(base_path, ec)) {
+        auto base_res = toml::parse_file(base_path.string());
+        if (base_res) {
+          read_phono(base_res.table()["phonology"].as_table());
+        }
+      }
+    }
   }
   return meta;
 }

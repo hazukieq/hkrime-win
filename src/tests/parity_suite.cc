@@ -129,8 +129,8 @@ uint32_t Crc32(const uint8_t* data, size_t len) {
   return ~crc;
 }
 
-// Parse HKUD v3 file on disk, verifying header magic, version, and trailing CRC32.
-// Mirrors hkrime-validation/framework/ibus_boundaries.py::frequencies().
+// Parse HKUD v5 file on disk, verifying header magic, version, and trailing CRC32.
+// Mirrors hkrime-core/src/dict/user_lexicon.cc (v5: 28-byte header + entries + bigrams + suppressions + CRC32).
 std::map<std::pair<std::string, std::string>, int32_t> ReadHkudFrequencies(const fs::path& path) {
   std::map<std::pair<std::string, std::string>, int32_t> result;
   if (!fs::exists(path)) return result;
@@ -138,19 +138,23 @@ std::map<std::pair<std::string, std::string>, int32_t> ReadHkudFrequencies(const
   CHECK(ifs.good(), "failed to open hkudb: " + path.string());
   std::vector<uint8_t> data((std::istreambuf_iterator<char>(ifs)),
                             std::istreambuf_iterator<char>());
-  CHECK(data.size() >= 28, "hkudb file too small");
+  CHECK(data.size() >= 32, "hkudb file too small");
   CHECK(std::memcmp(data.data(), "HKUD", 4) == 0, "bad HKUD magic");
   uint32_t version = 0;
   std::memcpy(&version, data.data() + 4, 4);
-  CHECK_EQ(version, 3u, "HKUD version");
+  CHECK_EQ(version, 5u, "HKUD version");
   uint32_t stored_crc = 0;
   std::memcpy(&stored_crc, data.data() + data.size() - 4, 4);
   const uint32_t calc_crc = Crc32(data.data(), data.size() - 4);
   CHECK_EQ(stored_crc, calc_crc, "HKUD CRC32");
 
   uint32_t count = 0;
+  uint32_t bigram_count = 0;
+  uint32_t supp_count = 0;
   std::memcpy(&count, data.data() + 16, 4);
-  size_t offset = 24;
+  std::memcpy(&bigram_count, data.data() + 20, 4);
+  std::memcpy(&supp_count, data.data() + 24, 4);
+  size_t offset = 28;
   auto read_str = [&]() -> std::string {
     CHECK(offset + 2 <= data.size() - 4, "truncated string len");
     uint16_t sz = 0;
@@ -169,6 +173,21 @@ std::map<std::pair<std::string, std::string>, int32_t> ReadHkudFrequencies(const
     std::memcpy(&commits, data.data() + offset, 4);
     offset += 16;
     result[{code, text}] = commits;
+  }
+  for (uint32_t i = 0; i < bigram_count; ++i) {
+    (void)read_str();
+    CHECK(offset + 12 <= data.size() - 4, "truncated bigram record");
+    offset += 12;
+  }
+  for (uint32_t i = 0; i < supp_count; ++i) {
+    std::string code = read_str();
+    std::string text = read_str();
+    CHECK(offset + 10 <= data.size() - 4, "truncated suppression record");
+    const uint8_t kind = data[offset];
+    offset += 10;
+    if (kind == 2 /* SuppressionKind::kDeleted */) {
+      result[{code, text}] = -1;
+    }
   }
   return result;
 }
@@ -583,6 +602,21 @@ void TestPunctuationAndEnterRaw(IsolatedServer& srv) {
   auto e = srv.Key(kKeyEnter);
   CHECK_EQ(e.commit, std::string("dit"), "Enter commits raw code");
   CHECK(!e.Composing(), "not composing after Enter");
+
+  // Latin-script schema (english_us) must commit ASCII punctuation verbatim both
+  // when idle (so Windows TSF OnTestKeyDown never drops it) and while composing.
+  if (srv.Call(hkrime::win::OpCode::kSwitchSchema, 100, 0, 0, 0, 0, "english_us").Handled()) {
+    for (char ch : {',', '.', '?', '!'}) {
+      auto idle_p = srv.Key(static_cast<uint32_t>(ch), (ch == '?' || ch == '!') ? 1u : 0u);
+      CHECK(idle_p.Handled(), "english_us idle punctuation handled");
+      CHECK_EQ(idle_p.commit, std::string(1, ch), "english_us idle punctuation commits verbatim");
+    }
+    srv.TypeCode("hello");
+    auto comp_p = srv.Key(',');
+    CHECK(comp_p.Handled(), "english_us composing punctuation handled");
+    CHECK_EQ(comp_p.commit, std::string("hello,"), "english_us composing + comma");
+    srv.SwitchSchema("hakka");
+  }
 }
 
 void TestCandidateCursorAndPageAliases(IsolatedServer& srv) {
@@ -669,10 +703,10 @@ void TestQuickMenuAndConfigPersistence(IsolatedServer& srv) {
   srv.Key('1');
   CHECK_EQ(load_cfg().traditional, orig_trad, "traditional restored on disk");
 
-  // Toggle horizontal (5) and cycle page_size (6)
-  srv.Key('5');
-  CHECK_EQ(load_cfg().horizontal, true, "horizontal toggled true");
+  // Row 5 is predict_mode (off -> tab -> auto -> off); row 6 is horizontal; row 7 is page_size.
   srv.Key('6');
+  CHECK_EQ(load_cfg().horizontal, true, "horizontal toggled true");
+  srv.Key('7');
   CHECK_EQ(load_cfg().page_size, 6, "page_size cycled to 6");
   // Restore vertical & page_size=5 via config + kReloadConfig
   srv.Key(kKeyEsc);

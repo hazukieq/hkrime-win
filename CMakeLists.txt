@@ -57,6 +57,9 @@ endif()
 # 1b. HkrimeSettings.exe: standalone on-demand WebView2 Settings & Onboarding app
 set(WEBVIEW2_SDK_DIR "C:/dev/webview2" CACHE PATH "Path to unpacked Microsoft.Web.WebView2 NuGet package")
 if(EXISTS "${WEBVIEW2_SDK_DIR}/build/native/include/WebView2.h")
+  set_source_files_properties(src/res/settings_ui.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/settings/settings_ui.html"
+  )
   add_executable(HkrimeSettings WIN32
     src/common/config.cc
     src/common/model_downloader.cc

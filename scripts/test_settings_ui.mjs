@@ -83,6 +83,7 @@ function runStaticContractAudit() {
     'page_size',
     'active_schema',
     'enabled_schemas',
+    'custom_fuzzy_rules',
   ];
   for (const field of requiredFields) {
     assert.ok(
@@ -260,6 +261,7 @@ function makeMockState(overrides = {}) {
       fuzzy_pt: false,
       fuzzy_nng: false,
       typo_corrections: false,
+      custom_fuzzy_rules: '',
       sync_dir: '',
       device_id: 'win-test-pc',
       color_scheme: 'default',
@@ -270,7 +272,7 @@ function makeMockState(overrides = {}) {
       preedit_style: 'composition',
       comment_mode: 'auto',
       active_schema: 'hakka',
-      enabled_schemas: ['hakka', 'rime_ice', 'wubi86'],
+      enabled_schemas: ['hakka', 'rime_ice', 'double_pinyin_flypy', 'japanese', 'wubi86'],
       schemas: {},
     },
     palette: {
@@ -296,6 +298,9 @@ function makeMockState(overrides = {}) {
         script: 'hans',
         support_note: '',
         has_table: false,
+        has_phonology: true,
+        has_transliteration: false,
+        has_grammar_model: true,
         table_auto_select: false,
         table_completion: false,
         table_max_code_length: 0,
@@ -321,6 +326,9 @@ function makeMockState(overrides = {}) {
         script: 'hans',
         support_note: '',
         has_table: false,
+        has_phonology: true,
+        has_transliteration: false,
+        has_grammar_model: true,
         table_auto_select: false,
         table_completion: false,
         table_max_code_length: 0,
@@ -346,10 +354,69 @@ function makeMockState(overrides = {}) {
         script: 'hans',
         support_note: '',
         has_table: true,
+        has_phonology: false,
+        has_transliteration: false,
+        has_grammar_model: false,
         table_auto_select: true,
         table_completion: true,
         table_max_code_length: 4,
         table_guide_tokens: ['a', 's', 'd', 'f'],
+        double_pinyin_initials: [],
+        phonology_multigraph_initials: [],
+        phonology_codas: [],
+        phonology_suffix_only: [],
+        support_level: 2,
+        enabled: true,
+        active: false,
+      },
+      {
+        id: 'double_pinyin_flypy',
+        name: '小鹤双拼',
+        version: '1.0.0',
+        author: 'hkrime',
+        description: '小鹤双拼方案',
+        kind: 'double_pinyin',
+        kind_label: '双拼',
+        layouts: 'qwerty',
+        dictionary: 'rime_ice',
+        script: 'hans',
+        support_note: '',
+        has_table: false,
+        has_phonology: true,
+        has_transliteration: false,
+        has_grammar_model: true,
+        table_auto_select: false,
+        table_completion: false,
+        table_max_code_length: 0,
+        table_guide_tokens: [],
+        double_pinyin_initials: ['u → sh', 'i → ch', 'v → zh'],
+        phonology_multigraph_initials: ['zh', 'ch', 'sh'],
+        phonology_codas: ['n', 'ng'],
+        phonology_suffix_only: [],
+        support_level: 2,
+        enabled: true,
+        active: false,
+      },
+      {
+        id: 'japanese',
+        name: '日本語',
+        version: '1.0.0',
+        author: 'Google Mozc OSS',
+        description: '日语罗马音假名汉字转换方案',
+        kind: 'phonetic',
+        kind_label: '音码',
+        layouts: 'qwerty, physic',
+        dictionary: 'ja_dicts/words.tsv',
+        script: 'ja',
+        support_note: '',
+        has_table: false,
+        has_phonology: false,
+        has_transliteration: true,
+        has_grammar_model: false,
+        table_auto_select: false,
+        table_completion: false,
+        table_max_code_length: 0,
+        table_guide_tokens: [],
         double_pinyin_initials: [],
         phonology_multigraph_initials: [],
         phonology_codas: [],
@@ -560,7 +627,72 @@ async function runHeadlessUiTests() {
     assert.ok(detailText.includes('满码自动上屏'), 'Table schema detail missing auto_select');
     await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true;`);
     const backToListText = await cdp.eval(`document.getElementById('main').innerText`);
-    assert.ok(backToListText.includes('已启用 3 个方案'), 'Escape failed to return to schema list');
+    assert.ok(backToListText.includes('已启用 5 个方案'), 'Escape failed to return to schema list');
+
+    // 4.4b Data-driven grammar, fuzzy switches & custom_fuzzy_rules across schemas
+    // (a) hakka: full 4 fuzzy switches + grammar + custom_fuzzy_rules input
+    await cdp.eval(`
+      Array.from(document.querySelectorAll('#main .row.clickable'))
+        .find(r => r.textContent.includes('高峰客语')).click(); true;
+    `);
+    const hakkaDetail = await cdp.eval(`document.getElementById('main').innerText`);
+    assert.ok(hakkaDetail.includes('整句语法模型'), 'hakka should show grammar switch');
+    assert.ok(hakkaDetail.includes('-m / -n 韵尾模糊'), 'hakka should show -m/-n fuzzy');
+    assert.ok(hakkaDetail.includes('-p / -t 入声韵尾模糊'), 'hakka should show -p/-t fuzzy');
+    assert.ok(hakkaDetail.includes('-n / -ng 前后鼻音模糊'), 'hakka should show -n/-ng fuzzy');
+    assert.ok(hakkaDetail.includes('ht→th'), 'hakka typo hint should include ht→th');
+    assert.ok(hakkaDetail.includes('自定义模糊音规则'), 'hakka should show custom_fuzzy_rules');
+    await clearPosts();
+    await cdp.eval(`
+      const inp = document.querySelector('input[data-field="custom_fuzzy_rules"]');
+      inp.value = ' ~n=l, @gn>ng ';
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      true;
+    `);
+    assert.ok(
+      (await getPosts()).some(
+        m => m.action === 'saveConfig' && m.config?.schemas?.hakka?.custom_fuzzy_rules === '~n=l, @gn>ng'
+      ),
+      'Editing custom_fuzzy_rules should post trimmed per-schema override'
+    );
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true;`);
+
+    // (b) rime_ice: only -n/-ng + Mandarin typo hints (no -m/-n, no -p/-t, no ht→th) + custom rules
+    await cdp.eval(`
+      Array.from(document.querySelectorAll('#main .row.clickable'))
+        .find(r => r.textContent.includes('雾凇拼音')).click(); true;
+    `);
+    const iceDetail = await cdp.eval(`document.getElementById('main').innerText`);
+    assert.ok(iceDetail.includes('整句语法模型'), 'rime_ice should show grammar switch');
+    assert.ok(!iceDetail.includes('-m / -n 韵尾模糊'), 'rime_ice must not show -m/-n fuzzy');
+    assert.ok(!iceDetail.includes('-p / -t 入声韵尾模糊'), 'rime_ice must not show -p/-t fuzzy');
+    assert.ok(iceDetail.includes('-n / -ng 前后鼻音模糊'), 'rime_ice should show -n/-ng fuzzy');
+    assert.ok(iceDetail.includes('gn→ng、na→an、ni→in'), 'rime_ice typo hint mismatch');
+    assert.ok(!iceDetail.includes('ht→th'), 'rime_ice must not show Hakka ht→th');
+    assert.ok(iceDetail.includes('自定义模糊音规则'), 'rime_ice should show custom_fuzzy_rules');
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true;`);
+
+    // (c) double_pinyin_flypy: inherits -n/-ng from base_phonology, no phonetic typo_corrections
+    await cdp.eval(`
+      Array.from(document.querySelectorAll('#main .row.clickable'))
+        .find(r => r.textContent.includes('小鹤双拼')).click(); true;
+    `);
+    const dpDetail = await cdp.eval(`document.getElementById('main').innerText`);
+    assert.ok(dpDetail.includes('整句语法模型'), 'double_pinyin should show grammar switch');
+    assert.ok(dpDetail.includes('-n / -ng 前后鼻音模糊'), 'double_pinyin should inherit -n/-ng');
+    assert.ok(!dpDetail.includes('常见按键纠错'), 'double_pinyin must not show phonetic typo_corrections');
+    assert.ok(dpDetail.includes('自定义模糊音规则'), 'double_pinyin should show custom_fuzzy_rules');
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true;`);
+
+    // (d) japanese (transliteration, no grammar_models): neither grammar nor fuzzy section
+    await cdp.eval(`
+      Array.from(document.querySelectorAll('#main .row.clickable'))
+        .find(r => r.textContent.includes('日本語')).click(); true;
+    `);
+    const jaDetail = await cdp.eval(`document.getElementById('main').innerText`);
+    assert.ok(!jaDetail.includes('整句语法模型'), 'japanese must not show grammar switch');
+    assert.ok(!jaDetail.includes('模糊音与纠错'), 'japanese must not show Chinese fuzzy section');
+    await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true;`);
 
     // 4.5 Candidate page: horizontal/vertical, page_size stepper, inline preedit
     await cdp.eval(`document.querySelectorAll('#nav .nav-item')[2].click(); true;`);
@@ -610,7 +742,7 @@ async function runHeadlessUiTests() {
     await clearPosts();
     await cdp.eval(`document.querySelectorAll('#nav .nav-item')[0].click(); true;`);
     await cdp.eval(`
-      Array.from(document.querySelectorAll('#main .seg button'))
+      Array.from(document.querySelectorAll('#main .script-picker button'))
         .find(b => b.textContent.trim() === 'Tab 触发').click(); true;
     `);
     assert.ok(

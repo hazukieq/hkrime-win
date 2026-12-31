@@ -27,6 +27,8 @@ struct SchemaMeta {
 
   bool has_table = false;
   bool has_gloss = false;
+  bool has_transliteration = false;
+  bool has_grammar_model = false;
   int table_max_code_length = 0;
   bool table_auto_select = false;
   bool table_completion = true;

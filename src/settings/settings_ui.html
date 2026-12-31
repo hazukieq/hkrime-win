@@ -227,6 +227,14 @@ html, body {
 .btn.flat:hover { background: var(--hover); }
 .btn.primary { background: var(--accent); color: #fff; }
 .btn.primary:hover { opacity: .9; }
+.text-input {
+  width: 240px; max-width: 100%; border: 1px solid var(--border);
+  background: var(--control); color: var(--text); font: inherit; font-size: 12.5px;
+  padding: 6px 10px; border-radius: 7px; outline: none; flex-shrink: 0;
+  transition: border-color .12s, background .12s;
+}
+.text-input:focus { border-color: var(--accent); background: var(--card); }
+.text-input::placeholder { color: var(--text2); opacity: .75; }
 .btn.group-action {
   color: var(--accent-link); background: transparent; border-radius: 9999px;
   padding: 4px 12px; font-weight: 600;
@@ -741,7 +749,7 @@ function renderGeneral() {
           <div class="row-title">长句联想</div>
           <div class="row-desc">关闭 / 编码态按 Tab 插入 / 上屏后自动弹窗</div>
         </div>
-        <div class="seg">
+        <div class="script-picker">
           <button class="${(c.predict_mode||'off')==='off'?'active':''}" onclick="saveConfig({predict_mode:'off'})">关闭</button>
           <button class="${c.predict_mode==='tab'?'active':''}" onclick="saveConfig({predict_mode:'tab'})">Tab 触发</button>
           <button class="${c.predict_mode==='auto'?'active':''}" onclick="saveConfig({predict_mode:'auto'})">自动弹窗</button>
@@ -874,6 +882,32 @@ function renderSchemaDetail() {
   const fuzzyPt = ov.fuzzy_pt !== undefined ? ov.fuzzy_pt : !!S.config.fuzzy_pt;
   const fuzzyNng = ov.fuzzy_nng !== undefined ? ov.fuzzy_nng : !!S.config.fuzzy_nng;
   const typoCorr = ov.typo_corrections !== undefined ? ov.typo_corrections : !!S.config.typo_corrections;
+  const customFuzzy = ov.custom_fuzzy_rules !== undefined ? ov.custom_fuzzy_rules : (S.config.custom_fuzzy_rules || '');
+  const codas = new Set(s.phonology_codas || []);
+  const multigraphs = new Set(s.phonology_multigraph_initials || []);
+  const hasEffPhonology = !!(s.has_phonology || codas.size || multigraphs.size);
+  const fuzzyRows = [];
+  if (!s.has_transliteration && hasEffPhonology) {
+    if (codas.has('m') && codas.has('n')) {
+      fuzzyRows.push(['fuzzy_mn', '-m / -n 韵尾模糊', '合口鼻音韵尾与舌尖鼻音韵尾互通', fuzzyMn]);
+    }
+    if (codas.has('p') && codas.has('t')) {
+      fuzzyRows.push(['fuzzy_pt', '-p / -t 入声韵尾模糊', '双唇入声韵尾与舌尖入声韵尾互通', fuzzyPt]);
+    }
+    if (codas.has('n') && codas.has('ng')) {
+      fuzzyRows.push(['fuzzy_nng', '-n / -ng 前后鼻音模糊', '前后鼻音韵尾互通', fuzzyNng]);
+    }
+    if (s.kind === 'phonetic') {
+      const typoExamples = [];
+      if (codas.has('ng')) typoExamples.push('gn→ng');
+      if (codas.has('n')) typoExamples.push('na→an', 'ni→in');
+      if (codas.has('m')) typoExamples.push('ma→am', 'mi→im');
+      if (multigraphs.has('th')) typoExamples.push('ht→th');
+      if (typoExamples.length) {
+        fuzzyRows.push(['typo_corrections', '常见按键纠错', '自动纠正 ' + typoExamples.join('、'), typoCorr]);
+      }
+    }
+  }
   const maxLen = ov.max_code_length !== undefined ? ov.max_code_length : s.table_max_code_length;
   const lengths = Array.from(new Set([0, 2, 3, 4, 5, 6, maxLen])).sort((a, b) => a - b);
   const scriptLabel = s.script === 'hans' ? '简体' : (s.script === 'hant' ? '繁体' : '');
@@ -953,7 +987,7 @@ function renderSchemaDetail() {
       ${s.has_gloss ? `
       <div class="row">
         <div class="row-body"><div class="row-title">音标与词性释义</div><div class="row-desc">候选栏美式 IPA 受「外观 → 候选拼音提示」总开关统管，未显示时请检查总开关；底栏动态展示词性释义</div></div>
-        <div class="seg">
+        <div class="script-picker">
           <button class="${glossMode==='both'?'active':''}" onclick="saveSchemaOverride('${esc(s.id)}','gloss_mode','both')">音标+释义</button>
           <button class="${glossMode==='ipa'?'active':''}" onclick="saveSchemaOverride('${esc(s.id)}','gloss_mode','ipa')">仅音标</button>
           <button class="${glossMode==='off'?'active':''}" onclick="saveSchemaOverride('${esc(s.id)}','gloss_mode','off')">关闭</button>
@@ -961,31 +995,37 @@ function renderSchemaDetail() {
       </div>` : ''}
     </div>` : ''}
 
-    ${(s.kind === 'phonetic' || s.kind === 'double_pinyin') && !unsup ? `
+    ${(s.kind === 'phonetic' || s.kind === 'double_pinyin') && !unsup && s.has_grammar_model ? `
     <div class="group-hd"><div class="group-title">整句预测</div></div>
     <div class="card">
       <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','grammar',${!grammarOn})">
         <div class="row-body"><div class="row-title">整句语法模型</div><div class="row-desc">使用跨词语法优化整句候选</div></div>
         <div class="switch ${grammarOn ? 'on' : ''}"></div>
       </div>
+    </div>` : ''}
+
+    ${(s.kind === 'phonetic' || s.kind === 'double_pinyin') && !unsup && !s.has_transliteration && hasEffPhonology ? `
+    <div class="group-hd">
+      <div>
+        <div class="group-title">模糊音与纠错</div>
+        <div class="group-desc">自定义规则跨平台通用：~声母、@韵尾，=双向互通、&gt;单向纠错，多条用逗号分隔（如 ~zh=z, ~n=l, @gn&gt;ng）</div>
+      </div>
     </div>
-    <div class="group-hd"><div class="group-title">模糊音与纠错</div></div>
     <div class="card">
-      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','fuzzy_mn',${!fuzzyMn})">
-        <div class="row-body"><div class="row-title">-m / -n 韵尾模糊</div><div class="row-desc">合口鼻音韵尾与舌尖鼻音韵尾互通</div></div>
-        <div class="switch ${fuzzyMn ? 'on' : ''}"></div>
-      </div>
-      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','fuzzy_pt',${!fuzzyPt})">
-        <div class="row-body"><div class="row-title">-p / -t 入声韵尾模糊</div><div class="row-desc">双唇入声韵尾与舌尖入声韵尾互通</div></div>
-        <div class="switch ${fuzzyPt ? 'on' : ''}"></div>
-      </div>
-      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','fuzzy_nng',${!fuzzyNng})">
-        <div class="row-body"><div class="row-title">-n / -ng 前后鼻音模糊</div><div class="row-desc">前后鼻音韵尾互通</div></div>
-        <div class="switch ${fuzzyNng ? 'on' : ''}"></div>
-      </div>
-      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','typo_corrections',${!typoCorr})">
-        <div class="row-body"><div class="row-title">常见按键纠错</div><div class="row-desc">自动纠正 gn→ng、na→an、ma→am、ni→in、mi→im、ht→th</div></div>
-        <div class="switch ${typoCorr ? 'on' : ''}"></div>
+      ${fuzzyRows.map(([fname, ftitle, fhint, fval]) => `
+      <div class="row clickable" onclick="saveSchemaOverride('${esc(s.id)}','${fname}',${!fval})">
+        <div class="row-body"><div class="row-title">${esc(ftitle)}</div><div class="row-desc">${esc(fhint)}</div></div>
+        <div class="switch ${fval ? 'on' : ''}"></div>
+      </div>`).join('')}
+      <div class="row">
+        <div class="row-body">
+          <div class="row-title">自定义模糊音规则</div>
+          <div class="row-desc">多条规则用逗号或空格分隔，回车或失焦自动保存</div>
+        </div>
+        <input type="text" class="text-input" data-field="custom_fuzzy_rules"
+               value="${esc(customFuzzy)}" placeholder="如 ~zh=z, ~n=l, @gn>ng"
+               onchange="saveSchemaOverride('${esc(s.id)}','custom_fuzzy_rules',this.value.trim())"
+               onkeydown="if(event.key==='Enter'){this.blur();}" />
       </div>
     </div>` : ''}
 

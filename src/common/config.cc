@@ -701,6 +701,7 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
         if (auto v = (*sec)["fuzzy_pt"].value<bool>()) sp.fuzzy_pt = *v;
         if (auto v = (*sec)["fuzzy_nng"].value<bool>()) sp.fuzzy_nng = *v;
         if (auto v = (*sec)["typo_corrections"].value<bool>()) sp.typo_corrections = *v;
+        if (auto v = (*sec)["custom_fuzzy_rules"].value<std::string>()) sp.custom_fuzzy_rules = *v;
         if (auto v = (*sec)["tone_display_mode"].value<std::string>()) sp.tone_display_mode = *v;
         if (auto v = (*sec)["tone_trigger"].value<std::string>()) sp.tone_trigger = *v;
         if (auto v = (*sec)["gloss_mode"].value<std::string>()) sp.gloss_mode = *v;
@@ -708,7 +709,7 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
             sp.auto_select.has_value() || sp.completion.has_value() ||
             sp.auto_space.has_value() || sp.fuzzy_mn.has_value() ||
             sp.fuzzy_pt.has_value() || sp.fuzzy_nng.has_value() ||
-            sp.typo_corrections.has_value() ||
+            sp.typo_corrections.has_value() || sp.custom_fuzzy_rules.has_value() ||
             sp.tone_display_mode.has_value() || sp.tone_trigger.has_value() ||
             sp.gloss_mode.has_value()) {
           cfg.schemas[std::string(key.str())] = sp;
@@ -744,6 +745,7 @@ AppConfig LoadAppConfig(const std::string& user_dir, HkEngine* engine) {
     if (auto v = (*inp)["fuzzy_pt"].value<bool>()) cfg.fuzzy_pt = *v;
     if (auto v = (*inp)["fuzzy_nng"].value<bool>()) cfg.fuzzy_nng = *v;
     if (auto v = (*inp)["typo_corrections"].value<bool>()) cfg.typo_corrections = *v;
+    if (auto v = (*inp)["custom_fuzzy_rules"].value<std::string>()) cfg.custom_fuzzy_rules = *v;
   }
   if (const auto* syn = doc["sync"].as_table()) {
     if (auto v = (*syn)["dir"].value<std::string>()) cfg.sync_dir = *v;
@@ -821,6 +823,9 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
   os << "fuzzy_pt = " << (cfg.fuzzy_pt ? "true" : "false") << "\n";
   os << "fuzzy_nng = " << (cfg.fuzzy_nng ? "true" : "false") << "\n";
   os << "typo_corrections = " << (cfg.typo_corrections ? "true" : "false") << "\n";
+  if (!cfg.custom_fuzzy_rules.empty()) {
+    os << "custom_fuzzy_rules = \"" << EscapeToml(cfg.custom_fuzzy_rules) << "\"\n";
+  }
   if (!cfg.sync_dir.empty() || !cfg.device_id.empty()) {
     os << "\n[sync]\n";
     os << "dir = \"" << EscapeToml(cfg.sync_dir) << "\"\n";
@@ -854,7 +859,7 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
         !sp.auto_select.has_value() && !sp.completion.has_value() &&
         !sp.auto_space.has_value() && !sp.fuzzy_mn.has_value() &&
         !sp.fuzzy_pt.has_value() && !sp.fuzzy_nng.has_value() &&
-        !sp.typo_corrections.has_value() &&
+        !sp.typo_corrections.has_value() && !sp.custom_fuzzy_rules.has_value() &&
         !sp.tone_display_mode.has_value() && !sp.tone_trigger.has_value() &&
         !sp.gloss_mode.has_value()) {
       continue;
@@ -886,6 +891,9 @@ bool SaveAppConfig(const std::string& user_dir, const AppConfig& cfg) {
     }
     if (sp.typo_corrections.has_value()) {
       os << "typo_corrections = " << (*sp.typo_corrections ? "true" : "false") << "\n";
+    }
+    if (sp.custom_fuzzy_rules.has_value()) {
+      os << "custom_fuzzy_rules = \"" << EscapeToml(*sp.custom_fuzzy_rules) << "\"\n";
     }
     if (sp.tone_display_mode.has_value()) {
       os << "tone_display_mode = \"" << EscapeToml(*sp.tone_display_mode) << "\"\n";
@@ -988,6 +996,7 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
   if (sentence) {
     std::string fuzzy;
     auto add_rule = [&](const char* r) {
+      if (!r || !*r) return;
       if (!fuzzy.empty()) fuzzy.push_back(';');
       fuzzy.append(r);
     };
@@ -1001,6 +1010,10 @@ void ApplyConfigToSession(HkSession* session, const AppConfig& cfg,
       add_rule("@ni>in");
       add_rule("@mi>im");
       add_rule("~ht>th");
+    }
+    const std::string custom = sp.custom_fuzzy_rules.value_or(cfg.custom_fuzzy_rules);
+    if (!custom.empty()) {
+      add_rule(custom.c_str());
     }
     hk_session_set_fuzzy_rules(session, fuzzy.c_str());
   } else {

@@ -48,6 +48,7 @@ struct SchemaPrefs {
   std::optional<bool> fuzzy_pt;
   std::optional<bool> fuzzy_nng;
   std::optional<bool> typo_corrections;
+  std::optional<std::string> custom_fuzzy_rules;
   std::optional<std::string> tone_display_mode;
   std::optional<std::string> tone_trigger;
   std::optional<std::string> gloss_mode;
@@ -94,6 +95,7 @@ struct AppConfig {
   bool fuzzy_pt = false;
   bool fuzzy_nng = false;
   bool typo_corrections = false;
+  std::string custom_fuzzy_rules;
 
   // [footer_plugin]
   FooterPluginConfig footer_plugin;

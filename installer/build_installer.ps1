@@ -29,7 +29,7 @@ foreach ($bin in @("HkrimeServer.exe", "HkrimeSettings.exe", "HkrimeTsf.dll")) {
     Copy-Item -Force $src (Join-Path $StageDir $bin)
 }
 
-foreach ($sub in @("schemas", "dicts", "conv", "assoc")) {
+foreach ($sub in @("schemas", "dicts", "conv", "assoc", "translit", "ja_dicts")) {
     $src = Join-Path $DataDir $sub
     if (Test-Path $src) {
         Copy-Item -Recurse -Force $src (Join-Path $StageDir "data\$sub")

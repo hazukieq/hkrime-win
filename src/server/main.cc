@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -273,6 +274,7 @@ struct ServerState {
   std::string pending_hw_commit;
   int64_t pending_hw_commit_ms = 0;
   std::atomic<int> hw_workers{0};
+  std::atomic<bool> async_deploy_running{false};
   UINT wm_commit_ready = 0;
   HWND last_target_helper_hwnd = nullptr;
   DWORD last_target_pid = 0;
@@ -853,6 +855,60 @@ void RecreateSessionLocked(ServerState& st, const std::string& schema_id) {
   st.last_commit_ms = 0;
 }
 
+void TriggerAsyncDeployAndSwitch(ServerState& st, const std::string& target_schema) {
+  if (st.async_deploy_running.exchange(true)) return;
+  PostTrayNotification(st, L"HKRIME 方案部署", L"正在后台编译新方案词库，完成后自动切换…", false);
+  std::thread([&st, target_schema]() {
+    bool ok = false;
+    {
+      std::lock_guard<std::mutex> lk(st.mu);
+      if (st.engine) {
+        if (st.sess) {
+          hk_session_destroy(st.sess);
+          st.sess = nullptr;
+        }
+        ok = hk_engine_deploy(st.engine, false);
+        st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
+        if (!target_schema.empty()) st.cfg.active_schema = target_schema;
+        RecreateSessionLocked(st, st.cfg.active_schema);
+        if (ok && st.sess) {
+          hkrime::win::SaveActiveSchema(st.user_dir, st.cfg.active_schema);
+        }
+      }
+    }
+    st.async_deploy_running.store(false);
+    NotifySettingsRefresh(st);
+    PostTrayNotification(st, L"HKRIME 方案部署",
+                         ok ? L"方案词库编译完成，已自动切换"
+                            : L"方案词库编译失败，请检查方案文件",
+                         !ok);
+  }).detach();
+}
+
+bool SelectSchemaOrAsyncDeployLocked(ServerState& st, const std::string& schema_id) {
+  if (schema_id.empty()) return false;
+  if (st.sess && hk_session_select_schema(st.sess, schema_id.c_str())) {
+    st.cfg.active_schema = schema_id;
+    ApplyRuntimeConfigLocked(st);
+    hkrime::win::SaveActiveSchema(st.user_dir, schema_id);
+    st.last_commit_ms = 0;
+    HkTrimResult tr{};
+    hk_engine_trim_idle(st.engine, false, &tr);
+    if (st.host_hwnd) {
+      ::PostMessageW(st.host_hwnd, kWmScheduleIdleTrim,
+                     static_cast<WPARAM>(std::min<uint64_t>(tr.next_trim_delay_ms, 0x7FFFFFFFu)),
+                     0);
+    }
+    return true;
+  }
+  // Newly added schema whose .hkdict is not built yet: compile asynchronously
+  // without freezing the TSF client UI thread.
+  st.cfg.active_schema = schema_id;
+  hkrime::win::SaveActiveSchema(st.user_dir, schema_id);
+  TriggerAsyncDeployAndSwitch(st, schema_id);
+  return false;
+}
+
 void ToggleSchemaEnable(ServerState& st, const std::string& schema_id, bool enable,
                         bool switch_after) {
   // Caller holds st.mu.
@@ -879,15 +935,11 @@ void ToggleSchemaEnable(ServerState& st, const std::string& schema_id, bool enab
     target_schema = ids.front();
   }
 
+  SaveConfigLocked(st);
   if (target_schema != st.cfg.active_schema && !target_schema.empty()) {
-    if (st.sess && hk_session_select_schema(st.sess, target_schema.c_str())) {
-      st.cfg.active_schema = target_schema;
-      ApplyRuntimeConfigLocked(st);
-      hkrime::win::SaveActiveSchema(st.user_dir, target_schema);
-    }
+    SelectSchemaOrAsyncDeployLocked(st, target_schema);
   }
 
-  SaveConfigLocked(st);
   st.menu_busy = false;
   st.menu_busy_hint.clear();
   if (enable && switch_after) {
@@ -1078,13 +1130,9 @@ bool HandlePanelKey(ServerState& st, uint32_t kv, uint32_t mods, std::string* ou
             ToggleSchemaEnable(st, r.id, !r.enabled, false);
           } else {
             if (r.enabled) {
-              if (st.sess && hk_session_select_schema(st.sess, r.id.c_str())) {
-                st.cfg.active_schema = r.id;
-                ApplyRuntimeConfigLocked(st);
-                hkrime::win::SaveActiveSchema(st.user_dir, r.id);
-                st.active_panel = hkrime::win::PanelKind::kNone;
-                NotifySettingsRefresh(st);
-              }
+              SelectSchemaOrAsyncDeployLocked(st, r.id);
+              st.active_panel = hkrime::win::PanelKind::kNone;
+              NotifySettingsRefresh(st);
             } else {
               ToggleSchemaEnable(st, r.id, true, true);
             }
@@ -1170,14 +1218,7 @@ void HandleClient(HANDLE pipe, ServerState& st) {
         const std::string prev_schema = st.cfg.active_schema;
         st.cfg = hkrime::win::LoadAppConfig(st.user_dir, st.engine);
         if (st.sess && !st.cfg.active_schema.empty() && st.cfg.active_schema != prev_schema) {
-          hk_session_select_schema(st.sess, st.cfg.active_schema.c_str());
-          HkTrimResult tr{};
-          hk_engine_trim_idle(st.engine, false, &tr);
-          if (st.host_hwnd) {
-            ::PostMessageW(st.host_hwnd, kWmScheduleIdleTrim,
-                           static_cast<WPARAM>(std::min<uint64_t>(tr.next_trim_delay_ms, 0x7FFFFFFFu)),
-                           0);
-          }
+          SelectSchemaOrAsyncDeployLocked(st, st.cfg.active_schema);
         }
         ApplyRuntimeConfigLocked(st);
         if (st.active_panel == hkrime::win::PanelKind::kQuickMenu) {
@@ -1692,6 +1733,16 @@ void HandleClient(HANDLE pipe, ServerState& st) {
               if (!at_limit) {
                 ClearPluginStateLocked(st);
                 handled = hk_session_key_event(st.sess, kv, mods);
+                if (!handled && !composing && !(mods & 0xEu) &&
+                    kv >= 0x21u && kv <= 0x7Eu &&
+                    !std::isalnum(static_cast<unsigned char>(kv))) {
+                  // Windows TSF OnTestKeyDown already claimed ASCII punctuation keys
+                  // before knowing whether the active schema maps them (e.g. latin-script
+                  // english_us keeps ASCII punctuation verbatim). Commit directly so TSF
+                  // never drops the key.
+                  commit_text.assign(1, static_cast<char>(kv));
+                  handled = true;
+                }
                 st.page = 0;
                 st.cursor_in_page = 0;
               }

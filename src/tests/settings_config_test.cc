@@ -41,8 +41,13 @@ void TestConfigRoundTrip() {
   cfg.fuzzy_pt = true;
   cfg.fuzzy_nng = true;
   cfg.typo_corrections = true;
+  cfg.custom_fuzzy_rules = "~n=l";
   cfg.sync_dir = "D:\\OneDrive\\hkrime-sync";
   cfg.device_id = "win-unit-test";
+
+  hkrime::win::SchemaPrefs hakka_ov;
+  hakka_ov.custom_fuzzy_rules = "~f=h, @gn>ng";
+  cfg.schemas["hakka"] = hakka_ov;
 
   hkrime::win::SchemaPrefs wubi_ov;
   wubi_ov.auto_select = true;
@@ -74,6 +79,7 @@ void TestConfigRoundTrip() {
   assert(loaded.fuzzy_pt == true);
   assert(loaded.fuzzy_nng == true);
   assert(loaded.typo_corrections == true);
+  assert(loaded.custom_fuzzy_rules == "~n=l");
   assert(loaded.sync_dir == "D:\\OneDrive\\hkrime-sync");
   assert(loaded.device_id == "win-unit-test");
   assert(loaded.active_schema == "rime_ice");
@@ -83,6 +89,10 @@ void TestConfigRoundTrip() {
   assert(ov->auto_select.has_value() && *ov->auto_select == true);
   assert(ov->completion.has_value() && *ov->completion == false);
   assert(ov->max_code_length.has_value() && *ov->max_code_length == 4);
+
+  const auto hov = hkrime::win::FindSchemaPrefs(loaded, "hakka");
+  assert(hov.has_value());
+  assert(hov->custom_fuzzy_rules.has_value() && *hov->custom_fuzzy_rules == "~f=h, @gn>ng");
 
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
