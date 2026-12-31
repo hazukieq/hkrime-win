@@ -557,7 +557,9 @@ std::string BuildStateJson(const std::string& user_dir, int target_page) {
   for (int i = 0; i < public_model_count; ++i) {
     if (i) os << ",";
     const auto& spec = hkrime::win::kPublicModels[i];
-    const auto mp = models_dir / spec.filename;
+    const auto mp = spec.installed_marker
+                        ? (std::filesystem::path(user_dir) / spec.installed_marker)
+                        : (models_dir / spec.filename);
     const bool inst = std::filesystem::is_regular_file(mp, ec);
     const std::wstring sz_str = inst ? FormatSize(std::filesystem::file_size(mp, ec)) : L"";
     os << "{";
@@ -1008,7 +1010,10 @@ struct AppState {
       } else {
         std::error_code ec;
         for (int i = 0; i < model_count; ++i) {
-          const auto p = std::filesystem::path(user_dir) / "models" / hkrime::win::kPublicModels[i].filename;
+          const auto& spec = hkrime::win::kPublicModels[i];
+          const auto p = spec.installed_marker
+                             ? (std::filesystem::path(user_dir) / spec.installed_marker)
+                             : (std::filesystem::path(user_dir) / "models" / spec.filename);
           if (!std::filesystem::is_regular_file(p, ec)) targets.push_back(i);
         }
         if (targets.empty()) {
@@ -1023,7 +1028,9 @@ struct AppState {
         for (size_t k = 0; k < targets.size(); ++k) {
           if (cancel.load()) { all_ok = false; last_err = L"下载已取消"; break; }
           const auto& spec = hkrime::win::kPublicModels[targets[k]];
-          const auto dest = std::filesystem::path(user_dir) / "models" / spec.filename;
+          const auto dest = spec.is_zip_pack
+                                ? (std::filesystem::path(user_dir) / (std::string(".tmp-") + spec.filename))
+                                : (std::filesystem::path(user_dir) / "models" / spec.filename);
           PostProgress(std::wstring(L"正在下载 ") + spec.title + L" (" + spec.size_label + L")…",
                        static_cast<float>(k) / static_cast<float>(targets.size()));
           ULONGLONG last_tick = 0;
@@ -1041,8 +1048,40 @@ struct AppState {
                 }
               },
               &cancel);
-          if (res.ok) ++ok_cnt;
-          else { all_ok = false; last_err = res.error; break; }
+          if (res.ok) {
+            if (spec.is_zip_pack) {
+              PostProgress(std::wstring(L"正在解压 ") + spec.title + L"…", 0.92f);
+              std::wstring cmd = L"tar.exe -xf \"" + dest.wstring() + L"\" -C \"" +
+                                 Utf8ToWide(user_dir) + L"\"";
+              STARTUPINFOW si{};
+              si.cb = sizeof(si);
+              si.dwFlags = STARTF_USESHOWWINDOW;
+              si.wShowWindow = SW_HIDE;
+              PROCESS_INFORMATION pi{};
+              bool extract_ok = false;
+              if (::CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                                   CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                ::WaitForSingleObject(pi.hProcess, 60000);
+                DWORD exit_code = 1;
+                ::GetExitCodeProcess(pi.hProcess, &exit_code);
+                ::CloseHandle(pi.hProcess);
+                ::CloseHandle(pi.hThread);
+                extract_ok = (exit_code == 0);
+              }
+              std::error_code rm_ec;
+              std::filesystem::remove(dest, rm_ec);
+              if (!extract_ok) {
+                all_ok = false;
+                last_err = L"解压日语方案包失败";
+                break;
+              }
+            }
+            ++ok_cnt;
+          } else {
+            all_ok = false;
+            last_err = res.error;
+            break;
+          }
         }
         if (ok_cnt > 0) SendServerIpc(hkrime::win::OpCode::kDeploy, 0u);
         busy.store(false);

@@ -15,10 +15,12 @@ struct PublicModelSpec {
   const wchar_t* size_label;
   const wchar_t* url;
   const char* sha256;
+  bool is_zip_pack = false;
+  const char* installed_marker = nullptr;  // Relative to user_dir when is_zip_pack == true
 };
 
 // Same public models & SHA-256 checksums as hkrime-setup (hosted in hazukieq/hkrime-model).
-inline constexpr PublicModelSpec kPublicModels[3] = {
+inline constexpr PublicModelSpec kPublicModels[4] = {
     {
         "zh-hans.klm",
         L"通用汉语文法模型",
@@ -27,6 +29,8 @@ inline constexpr PublicModelSpec kPublicModels[3] = {
         L"18.2 MB",
         L"https://github.com/hazukieq/hkrime-model/releases/latest/download/zh-hans.klm",
         "ad5888f183c862b535016408a8359fb035ce612f178d4c55649e3c993be34a07",
+        false,
+        nullptr,
     },
     {
         "zh-hans_tlm.bin",
@@ -36,6 +40,8 @@ inline constexpr PublicModelSpec kPublicModels[3] = {
         L"7.6 MB",
         L"https://github.com/hazukieq/hkrime-model/releases/latest/download/zh-hans_tlm.bin",
         "6cb577e9dae7e91ff0ebb3be026f78962ac35016f36dfb415d3fd9618fd4219a",
+        false,
+        nullptr,
     },
     {
         "hkhw.bin",
@@ -45,6 +51,19 @@ inline constexpr PublicModelSpec kPublicModels[3] = {
         L"6.1 MB",
         L"https://github.com/hazukieq/hkrime-model/releases/latest/download/hkhw.bin",
         "1650f745c6cb446520caff63a2864118ee0f8e290a59d77505b0f00beddaae10",
+        false,
+        nullptr,
+    },
+    {
+        "ja-schema-pack.zip",
+        L"日语完整方案包（Mozc 词典 + 语法矩阵）",
+        L"日",
+        0x10B981u,
+        L"20.1 MB",
+        L"https://github.com/hazukieq/hkrime-model/releases/latest/download/ja-schema-pack.zip",
+        "dfb8e3c00b0ba43df353dc0d5c8f7c4738a2851ed53c91e2b590f512132cf17c",
+        true,
+        "models/ja_conn.hkconn",
     },
 };
 
