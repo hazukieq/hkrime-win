@@ -101,6 +101,9 @@ SchemaMeta LoadSchemaMeta(const std::string& schema_path) {
     if (auto v = (*lx)["neural_model"].value<std::string>(); v && !v->empty()) {
       meta.has_grammar_model = true;
     }
+    if (auto v = (*lx)["pos_connection"].value<std::string>(); v && !v->empty()) {
+      meta.has_grammar_model = true;
+    }
   }
   if (doc["transliteration"].as_table() != nullptr) {
     meta.has_transliteration = true;
